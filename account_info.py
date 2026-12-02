@@ -22,6 +22,21 @@ _PAGES = {
 }
 
 
+
+_SETTLED_STATUSES = {"WON", "LOST", "CANCELLED", "VOID", "REFUNDED", "HALF_WON", "HALF_LOST",
+                     "CASHED_OUT", "CASHOUT"}
+
+
+def _settled_ids(bm: str) -> set:
+    """A legutóbbi elszámolás-lekérés fogadás-azonosítói (betplacer_account_settled.json)."""
+    try:
+        import json
+        from dashboard_state import SETTLED_PATH
+        rows = (json.loads(SETTLED_PATH.read_text(encoding="utf-8")).get(bm) or {}).get("rows") or []
+        return {str(r.get("id")) for r in rows if r.get("id")}
+    except Exception:
+        return set()
+
 def _kind(bm: str, url: str) -> str:
     u = url.split("?", 1)[0]
     if bm == "tippmixpro":
@@ -124,6 +139,13 @@ def read_info(engine, bm: str, timeout_s: int = 40) -> dict:
     if opn is not None:
         bets = opn if isinstance(opn, list) else (opn.get("bets") if isinstance(opn, dict) else None)
         if isinstance(bets, list):
+            # A TippmixPro „nyitott” listája a már lezárt fogadásokat is OPEN-ként
+            # hozhatja (2026-12-02: 11 db a valós 2 helyett) → ami lezárt, vagy a
+            # legutóbbi elszámolás-lekérésben már szerepel (bet-azonosító), kimarad.
+            settled_ids = _settled_ids(bm)
+            bets = [b for b in bets if isinstance(b, dict) and not b.get("settledDate")
+                    and str(b.get("status") or "").upper() not in _SETTLED_STATUSES
+                    and str(b.get("id") or "") not in settled_ids]
             out["open_count"] = len(bets)
             out["open_stake"] = sum(float(b.get("totalBetAmount") or b.get("totalStake") or 0)
                                     for b in bets)

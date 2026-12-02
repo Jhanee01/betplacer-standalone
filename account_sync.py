@@ -286,6 +286,7 @@ def _tmx_row(b: dict) -> dict:
     name = str(s.get("betName") or "").strip().lower()
     m = re.search(r"([\d.]+)\s*$", str(s.get("marketName") or ""))
     return {
+        "id": str(b.get("id") or ""),
         "placed": _local(b.get("placedDate") or ""),
         "kickoff": _local(s.get("eventDate") or ""),
         "players": frozenset(_players(s.get("eventName"))),
@@ -308,6 +309,7 @@ def _vegas_row(b: dict) -> dict:
     except ValueError:
         line = ""
     return {
+        "id": str(b.get("id") or ""),
         "placed": _local(b.get("createdDate") or ""),
         "kickoff": _local(s.get("eventDate") or ""),
         "players": frozenset(_players(s.get("eventName"))),
