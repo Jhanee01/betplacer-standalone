@@ -45,9 +45,78 @@ def _say(msg: str) -> None:
     print(msg, flush=True)
 
 
-def _vegas_windows(show: bool) -> None:
-    """A Vegas-Chrome vegas.hu ablakának előhozása (belépéshez) vagy a képernyőn
-    kívülre tétele (belépés után; a motor ott dolgozik)."""
+def _vegas_tabs() -> dict:
+    """A Vegas-Chrome most nyitott vegas.hu fülei: {fül-azonosító: cím} (üres, ha a
+    Chrome nem fut)."""
+    try:
+        raw = urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/list", timeout=3).read()
+        return {t["id"]: t.get("url", "") for t in json.loads(raw)
+                if t.get("type") == "page" and "vegas.hu" in t.get("url", "")}
+    except Exception:
+        return {}
+
+
+def _tid(page) -> str | None:
+    try:
+        cs = page.context.new_cdp_session(page)
+        tid = cs.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+        cs.detach()
+        return tid
+    except Exception:
+        return None
+
+
+def login_tabs_to_close(now: list, before: set) -> list:
+    """Sikeres belépés után a bezárandó fülek: a most nyitott belépő-ablak(ok), de CSAK
+    akkor, ha a motornak már volt saját vegas.hu füle (az marad, a belépés a közös
+    profilban él). Ha nem volt, a belépő-fül marad meg a motornak.
+    2026-12-05: a belépő-ablak nyitva maradt a motor füle mellett — két egyszerre nyitott
+    Vegas-oldal mellett a Vegas perceken belül kiléptette a motort."""
+    if not any(t in before for t in now):
+        return []
+    return [t for t in now if t not in before]
+
+
+def _wait_new_tab(before: set, wait_s: float = 20) -> str | None:
+    """A most megnyitott fül azonosítója, amint megjelenik (None, ha nem egyértelmű)."""
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        new = set(_vegas_tabs()) - before
+        if new:
+            return new.pop() if len(new) == 1 else None
+        time.sleep(0.3)
+    return None
+
+
+def already_logged_in(before: set) -> bool:
+    """Be van-e már lépve a Vegas a motor meglévő fülén. Ilyenkor nincs szükség kézi
+    belépésre, új ablakot sem nyitunk. Bármi kétség → False (megy a szokásos belépés)."""
+    if not before:
+        return False
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{CDP_PORT}")
+            try:
+                return any(_tid(pg) in before and ve.is_logged_in(pg)
+                           for ctx in browser.contexts for pg in ctx.pages
+                           if "vegas.hu" in (pg.url or ""))
+            finally:
+                browser.close()                           # csak a kapcsolat bontása
+    except Exception:
+        return False
+
+
+def _close_tabs(ids: list) -> None:
+    for tid in ids:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/close/{tid}", timeout=5).read()
+        except Exception:
+            pass
+
+
+def _vegas_windows(show: bool, only: str | None = None) -> None:
+    """Belépéshez: a most megnyitott ablak előhozása (`only`; a motor képernyőn kívüli
+    ablaka maradjon ott). Belépés után: minden vegas.hu ablak a képernyőn kívülre."""
     deadline = time.time() + 30
     while not ve.cdp_alive() and time.time() < deadline:
         time.sleep(1)
@@ -56,7 +125,9 @@ def _vegas_windows(show: bool) -> None:
             browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{CDP_PORT}")
             pages = [pg for ctx in browser.contexts for pg in ctx.pages
                      if "vegas.hu" in (pg.url or "")]
-            for pg in (pages[-1:] if show else pages):   # előhozni: a legújabbat
+            if show:
+                pages = [pg for pg in pages if only and _tid(pg) == only] or pages[-1:]
+            for pg in pages:
                 ve.set_window(pg, visible=show)
             browser.close()                               # csak a kapcsolat bontása
     except Exception as e:
@@ -98,13 +169,17 @@ def main() -> int:
         return 1
     DONE_FLAG.unlink(missing_ok=True)
     PROFILE_DIR.mkdir(exist_ok=True)
+    before = set(_vegas_tabs())      # a már nyitott vegas.hu fülek (a motoré)
+    if already_logged_in(before):
+        _say("Vegas: a BetPlacer már be van lépve — nincs teendő, nem nyitok új ablakot.")
+        return 0
     # `cmd /c start`: a Chrome ne a BetPlacer folyamatfájának része legyen (leállításkor
     # ne zárják be), és belépés után nyitva maradjon a motornak.
     proc = subprocess.Popen(["cmd", "/c", "start", "", str(chrome), *ve.chrome_flags(),
                              "--new-window", VEGAS_URL],
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    time.sleep(3)                    # az új ablak betöltődjön
-    _vegas_windows(show=True)        # a motor ablaka a képernyőn kívül van — előhozzuk
+    login_id = _wait_new_tab(before)             # amint megjelenik (nem fix várakozás)
+    _vegas_windows(show=True, only=login_id)     # csak a belépő-ablakot hozzuk elő
     if pw:
         subprocess.run("clip", input=pw.encode("utf-16-le"), check=False)
     _say("Megnyílt a Chrome a vegas.hu-val. Lépj be kézzel:")
@@ -131,7 +206,10 @@ def main() -> int:
     with sync_playwright() as p:
         browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{CDP_PORT}")
         ctx = browser.contexts[0]
-        page = next((pg for pg in ctx.pages if "vegas.hu" in (pg.url or "")), None)
+        vegas_pages = [pg for pg in ctx.pages if "vegas.hu" in (pg.url or "")]
+        # a mentés abból a fülből megy, amelyikben a felhasználó most belépett
+        page = next((pg for pg in vegas_pages if login_id and _tid(pg) == login_id),
+                    next(iter(vegas_pages), None))
         if page is None:
             page = ctx.new_page()
             page.goto(VEGAS_URL, wait_until="domcontentloaded", timeout=60000)
@@ -162,6 +240,11 @@ def main() -> int:
         except Exception:
             pass
     DONE_FLAG.unlink(missing_ok=True)
+    # ha a motornak már volt füle, a belépő-ablak bezárul (egyetlen Vegas-oldal marad)
+    extra = login_tabs_to_close(list(_vegas_tabs()), before)
+    if extra:
+        _close_tabs(extra)
+        _say("  a belépő-ablak bezárva (a BetPlacer a saját ablakában dolgozik)")
     _vegas_windows(show=False)
     _say("Vegas: belépve. A Chrome-ablak a képernyőn kívülre került, de fut tovább "
          "(a tálcán látszik) — ne zárd be, a BetPlacer ebben fogad.")
