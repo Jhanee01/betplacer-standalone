@@ -21,6 +21,13 @@ from paths import APP_DIR
 
 ENV_PATH = APP_DIR / ".env"
 
+# A BetPlacer.exe (PyInstaller-indító) a saját belső változóit örökíti ránk. Ha ezekkel
+# indul újra az exe (frissítés végén), a már törölt ideiglenes mappájából töltené a
+# Pythont: „Failed to load Python DLL” (2026-12-05). A program nem fagyasztott, ezekre
+# nincs szüksége — töröljük, hogy egyetlen gyerekfolyamat se vigye tovább.
+for _k in [k for k in os.environ if k.startswith("_PYI_") or k == "_MEIPASS2"]:
+    os.environ.pop(_k, None)
+
 
 def _load_env():
     from dotenv import load_dotenv

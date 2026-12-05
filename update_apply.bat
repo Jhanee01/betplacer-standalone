@@ -74,6 +74,14 @@ del /q "%ZIP%" 2>NUL
 rem -- 5) Ujrainditas ----------------------------------------------------------
 echo  Kesz! A BetPlacer ujraindul...
 timeout /t 1 /nobreak >NUL
+rem  A BetPlacer.exe (PyInstaller) az orokolt valtozokbol azt hinne, hogy az elozo
+rem  peldany gyereke, es annak mar torolt ideiglenes mappajabol toltene a Pythont:
+rem  "Failed to load Python DLL ...\_MEIxxxx\python312.dll" (2026-12-05).
+set "PYINSTALLER_RESET_ENVIRONMENT=1"
+set "_PYI_APPLICATION_HOME_DIR="
+set "_PYI_ARCHIVE_FILE="
+set "_PYI_PARENT_PROCESS_LEVEL="
+set "_MEIPASS2="
 if exist "%APP%BetPlacer.exe" (
     start "" "%APP%BetPlacer.exe"
 ) else (
