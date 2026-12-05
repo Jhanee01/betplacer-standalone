@@ -12,12 +12,13 @@ import secrets
 from paths import APP_DIR
 
 # Klasszikus semver. Minden kiadás előtt EZT kell emelni (lásd make_release.bat).
-APP_VERSION = "5.0.10"
+APP_VERSION = "5.1.0"
 
-# Real Event (valódi foci/kézi/kosár tippek) — egyelőre HASZNÁLATON KÍVÜL: a menüpont
-# látszik, de a lapja szürke (Indítás, kapcsolók, tétek), és a core sem figyeli a
-# Real Event csatornákat. Élesítés: True.
-REAL_EVENT_ENABLED = False
+# Real Event (valódi foci/kézi/kosár tippek) — v5.1.0 óta ÉL, a Vegason: a Real Event
+# csatorna tippjeit a Vegas-motor rakja, saját téttel. Hogy épp a FIFA, a Real Event
+# vagy mindkettő megy, azt a főablak Vegas-kapcsolója dönti (alapból csak FIFA).
+# False: a Real Event csatornát a program nem figyeli, a lapja szürke.
+REAL_EVENT_ENABLED = True
 
 # GitHub repó, ahonnan a frissítés jön (owner/repo). Publikus → token nem kell.
 GITHUB_UPDATE_OWNER = "Jhanee01"

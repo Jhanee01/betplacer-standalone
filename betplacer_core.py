@@ -44,6 +44,7 @@ LATE_RETRY_MIN_S  = 180
 # legfeljebb SETTLE_GIVE_UP_S-ig.
 INFO_REFRESH_S    = 300
 SETTLE_AFTER_MIN  = {"8min": 15, "12min": 20}
+REAL_SETTLE_AFTER_MIN = 130   # Real Event: valódi meccs, ennyivel a kezdés után érdemes először nézni
 SETTLE_RETRY_S    = 300
 SETTLE_GIVE_UP_S  = 3 * 3600
 
@@ -190,10 +191,15 @@ def _read_config() -> SimpleNamespace:
     sources, creds = {}, {}
     from config import REAL_EVENT_ENABLED
     for src, e in SOURCE_ENV.items():
-        if not bookmaker_enabled(src):
-            continue
         if src in REAL_ENV and not REAL_EVENT_ENABLED:
-            continue            # a Real Event egyelőre használaton kívül
+            continue
+        if src == "real_vegas":
+            # v5.1.0: a Real Event a Vegas-irodával együtt él (nincs külön be/ki a
+            # .env-ben) — hogy épp megy-e, azt a főablak Vegas-kapcsolója dönti
+            if not bookmaker_enabled("vegas"):
+                continue
+        elif not bookmaker_enabled(src):
+            continue
         bm, acc = e["bookmaker"], BOOKMAKER_ENV[e["bookmaker"]]
         ch_raw = bookmaker_channel(src)
         sources[src] = SimpleNamespace(
@@ -244,9 +250,13 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
         return
 
     from tip_parser import BOOKMAKER_LABEL, SOURCE_LABEL
-    for src in SOURCE_ENV:
+    for src in BOOKMAKER_ENV:
         state = "AKTÍV" if src in cfg.sources else "KIKAPCSOLVA"
         log(f"{SOURCE_LABEL[src]}: {state}", "ok" if src in cfg.sources else "muted")
+    start_mode = ds.load_vegas_mode()
+    if "real_vegas" in cfg.sources:
+        log(f"Vegas-kapcsoló: {dict(ds.VEGAS_MODES)[start_mode]} "
+            f"(a főablak Vegas fülén futás közben is átállítható)", "muted")
 
     # Stratégiánkénti tét — induláskori pillanatkép irodánként (a GUI futás közben
     # zárolja a szerkesztést). Ha egy stratégiához nincs külön tét, az iroda alap
@@ -483,10 +493,10 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
         place_fn      = engine.place_real if real else engine.place
 
         def _stake_now() -> int:
-            """FIFA: az iroda tétje a főablakból (megrakás előtt frissen olvasva, így az
-            átírt tét a következő tipptől él); Real Event: a stratégiánkénti tét."""
+            """A tét a főablakból, megrakás előtt frissen olvasva (az átírt tét a
+            következő tipptől él). A FIFA és a Real Event tét külön érték."""
             if real:
-                return stake_maps[src].get(tip.strategy_key, base_stake)
+                return ds.load_real_stake(bm)
             return ds.load_stakes()[bm]
 
         while True:
@@ -517,9 +527,14 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
                 log(f"{tag} [BET_OK] {mode}{tip}{ref}", "ok")
                 _foot("Fogadás OK ✓")
                 _status(key, tip, "ok")
-                ds.log_bet(tip, "placed", tip_stake, dry_run=cfg.dry_run)
+                ds.log_bet(tip, "placed", tip_stake, dry_run=cfg.dry_run, bet_ref=bet_ref)
                 if not cfg.dry_run:
-                    if not real:
+                    if real:
+                        # elszámolás-lekérés a meccs várható vége után (utána 5 percenként)
+                        awaiting[bm].append(datetime.now().timestamp()
+                                            + max(0.0, tip.seconds_to_kickoff())
+                                            + REAL_SETTLE_AFTER_MIN * 60)
+                    else:
                         account_sync.record_placed(tip, tip_stake, bet_ref,
                                                    _seconds_to_kickoff(tip.time))
                         left = _seconds_to_kickoff(tip.time)
@@ -544,6 +559,7 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
                 log(f"{tag} [BET_SKIP] {tip} — {reason}", "warn")
                 _foot("Kihagyva")
                 _status(key, tip, "skipped", "odds esett" if "ODDS" in reason else "levéve")
+                ds.log_bet(tip, "skipped", tip_stake, reason, cfg.dry_run)
                 await _notify_skipped(tip, reason)
                 return
 
@@ -701,6 +717,13 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
         if tip.bookmaker not in engines:
             log(f"[{tip.bookmaker_label}] az iroda nem aktív — tipp kihagyva: {tip}", "muted")
             return
+        # Vegas-kapcsoló: frissen olvasva, így futás közben is átállítható
+        is_real = getattr(tip, "kind", "") == "real"
+        mode = ds.load_vegas_mode()
+        if not ds.mode_allows(is_real, tip.bookmaker, mode):
+            log(f"[{tip.bookmaker_label}] a Vegas-kapcsoló most „{dict(ds.VEGAS_MODES)[mode]}” — "
+                f"tipp kihagyva: {tip}", "muted")
+            return
         # Dedup kulcs: az üzenet csak időpontot tartalmaz (dátumot nem),
         # ezért a feldolgozás dátumát is beletesszük — így nincs napok közti ütközés.
         today = f"{datetime.now():%Y-%m-%d}"
@@ -729,6 +752,8 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
                       if s.bookmaker in engines},
             on_tip=on_tip,
             strategy_filter=cfg.strategy, stop_event=stop_event,
+            # amíg a kapcsoló csak FIFA-n áll, a Real Event csatorna hiánya nem hiba
+            optional={"real_vegas"} if start_mode == "fifa" else (),
             log=_watch_log,   # a figyelő eseményei a naplóba + állapot a főablaknak
         )
     finally:

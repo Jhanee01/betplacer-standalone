@@ -39,6 +39,7 @@ async def start_watcher(
     strategy_filter: str = "",
     stop_event=None,  # threading.Event — ha beállítják, gracefully lekapcsol
     log=None,         # callable(msg, kind) — színes Napló (opcionális)
+    optional=(),      # források, amelyek csatornája nem kötelező (hiánya nem hiba)
 ):
     """Connect to Telegram and listen for tips in the given channels.
 
@@ -106,6 +107,12 @@ async def start_watcher(
         try:
             entity = await client.get_entity(channel)
         except Exception as e:
+            if bookmaker in optional:
+                # pl. a Real Event csatorna, amíg a kapcsoló csak FIFA-n áll: aki nem
+                # tagja, annak ez nem hiba (a főablak sem jelez „nem tag”-ot)
+                emit(f"[{label}] A csatorna ezzel a Telegram-fiókkal nem érhető el — "
+                     f"innen nem jön tipp.", "muted")
+                continue
             emit(f"[{label}] Csatorna nem található: {channel} — {e}", "error")
             emit("Ellenőrizd, hogy a bejelentkezett Telegram-fiók TAGJA-e a csatornának.",
                  "muted")

@@ -7,7 +7,9 @@ Fájlok a program mappájában:
                                egyenleg (+ görbe), nyitott fogadások, Telegram-állapotok
   betplacer_bets.jsonl         minden megrakási kísérlet (csak hozzáírás, nem töröl)
   betplacer_account_settled.json  a fiókok lezárt fogadásai (az elszámoláshoz)
-  bet_stakes.json              irodánkénti tét (a főablakban állítható)
+  bet_stakes.json              irodánkénti tét (a főablakban állítható); a Real Event
+                               tét külön kulcson ("real_vegas") él ugyanitt
+  vegas_bet_mode.json          a Vegas-kapcsoló: FIFA / Real Event / mindkettő
 
 A „munkamenet” a PROGRAM indulásától tart: a Leállítás/Indítás nem nullázza az
 „indítás óta” statisztikát, csak a program újraindítása.
@@ -27,6 +29,7 @@ STATUS_PATH  = APP_DIR / "betplacer_status.json"
 BETS_PATH    = APP_DIR / "betplacer_bets.jsonl"
 SETTLED_PATH = APP_DIR / "betplacer_account_settled.json"
 STAKES_PATH  = APP_DIR / "bet_stakes.json"
+MODE_PATH    = APP_DIR / "vegas_bet_mode.json"
 
 BOOKMAKERS = ("tippmixpro", "vegas")
 SESSION_ENV = "BETPLACER_SESSION_START"
@@ -110,11 +113,13 @@ def set_telegram(kind: str, state: str, **extra):
         _write()
 
 
-def log_bet(tip, outcome: str, stake: int, error: str = "", dry_run: bool = False):
-    """Megrakási kísérlet a tartós naplóba (FIFA-tipp; a Real Event kimarad)."""
-    if getattr(tip, "kind", "") == "real":
-        return
-    players = re.findall(r"\(([^()]+)\)", f"{tip.home_team} {tip.away_team}")
+def log_bet(tip, outcome: str, stake: int, error: str = "", dry_run: bool = False,
+            bet_ref: str = ""):
+    """Megrakási kísérlet a tartós naplóba. A Real Event tipp `kind: "real"` jelet és
+    az odds-/esemény-azonosítóját is megkapja: a főablak ez alapján listázza külön, és
+    a fiók lezárt fogadásaival is az odds-azonosító párosítja (nincs játékosnév)."""
+    real = getattr(tip, "kind", "") == "real"
+    players = [] if real else re.findall(r"\(([^()]+)\)", f"{tip.home_team} {tip.away_team}")
     now = datetime.now()
     rec = {
         "ts": now.isoformat(timespec="seconds"),
@@ -126,6 +131,9 @@ def log_bet(tip, outcome: str, stake: int, error: str = "", dry_run: bool = Fals
         "pick": tip.pick, "line": tip.line, "minutes": getattr(tip, "minutes", ""),
         "error": error, "dry_run": dry_run,
     }
+    if real:
+        rec.update(kind="real", odds_id=str(tip.odds_id), event_id=str(tip.event_id),
+                   kickoff=tip.kickoff.isoformat(timespec="minutes"), bet_ref=bet_ref)
     try:
         with open(BETS_PATH, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -170,10 +178,72 @@ def load_stakes() -> dict:
     return stakes
 
 
+def _stakes_file() -> dict:
+    try:
+        data = json.loads(STAKES_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def save_stake(bm: str, stake: int):
-    stakes = load_stakes()
-    stakes[bm] = int(stake)
-    _atomic_write(STAKES_PATH, json.dumps(stakes, indent=2))
+    data = _stakes_file()                 # a többi kulcs (a Real Event tét is) megmarad
+    data.update(load_stakes())
+    data[bm] = int(stake)
+    _atomic_write(STAKES_PATH, json.dumps(data, indent=2))
+
+
+# ── Real Event tét (v5.1.0) — külön a FIFA-tól ────────────────────────────────
+# Ugyanabban a fájlban, saját kulcson: a Vegas FIFA-tétje ("vegas") és a Real Event
+# tétje ("real_vegas") egymástól függetlenül állítható.
+REAL_KEY = {"vegas": "real_vegas", "tippmixpro": "real_tippmixpro"}
+_REAL_ENV_KEY = {"vegas": "REAL_STAKE_VEGAS", "tippmixpro": "REAL_STAKE_TIPPMIXPRO"}
+
+
+def load_real_stake(bm: str = "vegas") -> int:
+    try:
+        v = int(_stakes_file().get(REAL_KEY[bm], 0))
+        if v > 0:
+            return v
+    except (TypeError, ValueError):
+        pass
+    try:
+        return int(float(os.getenv(_REAL_ENV_KEY[bm], os.getenv("BET_STAKE", "500"))))
+    except ValueError:
+        return 500
+
+
+def save_real_stake(stake: int, bm: str = "vegas"):
+    data = _stakes_file()
+    data[REAL_KEY[bm]] = int(stake)
+    _atomic_write(STAKES_PATH, json.dumps(data, indent=2))
+
+
+# ── Vegas-kapcsoló (v5.1.0) ───────────────────────────────────────────────────
+# A Vegason FIFA és Real Event tipp is megrakható; a kapcsoló dönti el, melyik megy.
+# A futtató mag minden beérkező tippnél frissen olvassa → futás közben is átállítható.
+VEGAS_MODES = [("fifa", "FIFA"), ("real", "Real Event"), ("both", "Mindkettő")]
+VEGAS_MODE_DEFAULT = "fifa"
+
+
+def load_vegas_mode() -> str:
+    try:
+        mode = json.loads(MODE_PATH.read_text(encoding="utf-8")).get("mode")
+    except (OSError, ValueError, AttributeError):
+        mode = None
+    return mode if mode in dict(VEGAS_MODES) else VEGAS_MODE_DEFAULT
+
+
+def save_vegas_mode(mode: str):
+    if mode in dict(VEGAS_MODES):
+        _atomic_write(MODE_PATH, json.dumps({"mode": mode}))
+
+
+def mode_allows(real: bool, bookmaker: str, mode: str) -> bool:
+    """Megrakható-e most a tipp a kapcsoló szerint. Csak a Vegast érinti."""
+    if bookmaker != "vegas":
+        return True
+    return mode == "both" or (mode == "real") == real
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -199,9 +269,32 @@ def _norm(s) -> str:
     return re.sub(r"[^a-z0-9]", "", str(s or "").lower())
 
 
+def _match_real(r: dict, rows: list, used: set):
+    """Real Event fogadás párosítása: a fiók sorának odds-azonosítója = a tippé, és a
+    feladás ideje ±30 percen belül (ugyanarra a kimenetelre később kézzel is rakhat)."""
+    try:
+        ts = datetime.fromisoformat(str(r.get("ts")))
+    except (TypeError, ValueError):
+        return None
+    oid = str(r.get("odds_id") or "")
+    for i, a in enumerate(rows):
+        if i in used or not oid or str(a.get("odd") or "") != oid:
+            continue
+        try:
+            placed = datetime.fromisoformat(str(a.get("placed")))
+        except (TypeError, ValueError):
+            continue
+        if abs((placed - ts).total_seconds()) <= 1800:
+            used.add(i)
+            return a
+    return None
+
+
 def _match(r: dict, rows: list, used: set):
     """Párosítás a számla-szinkron szabályával: játékosnevek + irány + vonal, és a
     feladás ideje ±30 percen belül."""
+    if r.get("kind") == "real":
+        return _match_real(r, rows, used)
     players = {_norm(r.get("home_player")), _norm(r.get("away_player"))}
     try:
         line = float(r.get("line"))
@@ -280,9 +373,15 @@ def bet_day(r: dict) -> str:
     return d.isoformat()
 
 
-def summary(bets: list, bookmaker: str) -> dict:
-    placed = [r for r in bets if r.get("bookmaker") == bookmaker
-              and r.get("outcome") == "placed" and not r.get("dry_run")]
+def of_kind(bets: list, bookmaker: str, real: bool = False) -> list:
+    """Az iroda FIFA- VAGY Real Event sorai (a kettő külön lapon, külön számokkal)."""
+    return [r for r in bets if r.get("bookmaker") == bookmaker
+            and (r.get("kind") == "real") == real]
+
+
+def summary(bets: list, bookmaker: str, real: bool = False) -> dict:
+    placed = [r for r in of_kind(bets, bookmaker, real)
+              if r.get("outcome") == "placed" and not r.get("dry_run")]
     settled = [r for r in placed if r.get("result") in ("win", "loss")]
     staked = sum(float(r.get("stake") or 0) for r in settled)
     profit = sum(profit_of(r) for r in settled)

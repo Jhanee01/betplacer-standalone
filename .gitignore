@@ -16,6 +16,7 @@ betplacer_status.json
 betplacer_bets.jsonl
 betplacer_account_settled.json
 bet_stakes.json
+vegas_bet_mode.json
 *.tmp
 naplo/
 

@@ -17,8 +17,10 @@ import json
 import os
 import random
 import re
+import ssl
 import subprocess
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -110,15 +112,55 @@ def _slug(champ: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", champ.lower()).strip("-")
 
 
+# ── Tanúsítvány-ellenőrzés az Altenar API-hoz ────────────────────────────────
+# 2026-12-01 óta a Windows tanúsítványtárával az Altenar-kérés „certificate has
+# expired” hibával bukik (a szerver tanúsítványa érvényes; a tárban lévő lejárt köztes
+# tanúsítvány felé épül a lánc) — a Vegas-megrakás ezért napokig állt. A certifi
+# csomag saját gyökereivel a kérés megy. Fordítva: ahol vírusirtó / céges proxy szkenneli
+# a HTTPS-t, ott csak a Windows tára ismeri a gyökeret. Ezért mindkettőt megpróbáljuk,
+# és amelyik működött, azzal kezdünk legközelebb.
+def _ssl_contexts() -> list:
+    out = []
+    try:
+        import certifi
+        out.append(ssl.create_default_context(cafile=certifi.where()))
+    except Exception:
+        pass
+    out.append(ssl.create_default_context())
+    return out
+
+
+_SSL_CONTEXTS: list = []
+
+
+def _api_get(url: str) -> dict:
+    """GET az Altenar API-ra, JSON-válasszal (gzip is). Tanúsítványhibánál a másik
+    tanúsítványtárral újrapróbál; más hiba azonnal továbbmegy."""
+    if not _SSL_CONTEXTS:
+        _SSL_CONTEXTS.extend(_ssl_contexts())
+    last = None
+    for ctx in list(_SSL_CONTEXTS):
+        req = urllib.request.Request(url, headers=_API_HEADERS)
+        try:
+            with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
+                body = resp.read()
+                if resp.headers.get("Content-Encoding", "").lower() == "gzip":
+                    body = gzip.decompress(body)
+        except urllib.error.URLError as e:
+            if not isinstance(getattr(e, "reason", None), ssl.SSLError):
+                raise
+            last = e
+            continue
+        if ctx is not _SSL_CONTEXTS[0]:          # a bevált tár kerül előre
+            _SSL_CONTEXTS.remove(ctx)
+            _SSL_CONTEXTS.insert(0, ctx)
+        return json.loads(body.decode("utf-8"))
+    raise last
+
+
 def _fetch_events() -> dict:
     _API_PARAMS["timezoneOffset"] = _tz_offset()   # időszámítás-váltáskor is
-    url = f"{_API_URL}?{urllib.parse.urlencode(_API_PARAMS)}"
-    req = urllib.request.Request(url, headers=_API_HEADERS)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        body = resp.read()
-        if resp.headers.get("Content-Encoding", "").lower() == "gzip":
-            body = gzip.decompress(body)
-        return json.loads(body.decode("utf-8"))
+    return _api_get(f"{_API_URL}?{urllib.parse.urlencode(_API_PARAMS)}")
 
 
 def lookup(event_id: str) -> dict | None:
@@ -861,13 +903,12 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
 # ══════════════════════════════════════════════════════════════════════════════
 # Real Event — valódi foci / kézi / kosár meccsek (a dashboard BetPlacer mintájára)
 # ══════════════════════════════════════════════════════════════════════════════
-# A tipp az Altenar event-ID-t és odd-ID-t hordozza. A meccsoldal címe a nevekből
-# képzett slug; a vegas.hu resolve-végpontja igazolja, hogy PONTOSAN erre az
-# event-ID-re mutat (különben nem fogadunk). A csukott piacot a fejlécére kattintva
-# nyitjuk ki (emberi egérmozgással).
+# A tipp az Altenar event-ID-t és odd-ID-t hordozza. A meccsoldal az azonosítókból
+# nyílik (sport-ID + event-ID), a gombot az odd-ID alapján keressük. A csukott piacot
+# a fejlécére kattintva nyitjuk ki (emberi egérmozgással).
 
 _DETAILS_URL = "https://hu-sb2frontend-altenar2.biahosted.com/api/widget/GetEventDetails"
-_RESOLVE_URL = "https://vegas.hu/altenarSEO/resolve?path="
+_REAL_EVENT_URL = "https://vegas.hu/sports?page=event&sportId={sport_id}&eventId={event_id}"
 _AKTIV = 0                 # oddStatus: 0 = fogadható
 # Ennyivel eshet legfeljebb az odds a tippben közölthöz képest (a fair ár nincs az
 # üzenetben; az edge-küszöb 5% EV, így kis esés még value marad).
@@ -885,48 +926,28 @@ _EXPAND_MARKET_JS = """(nev) => {
 }"""
 
 
-def _get_json(url: str) -> dict:
-    req = urllib.request.Request(url, headers=_API_HEADERS)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        body = resp.read()
-        if resp.headers.get("Content-Encoding", "").lower() == "gzip":
-            body = gzip.decompress(body)
-        return json.loads(body.decode("utf-8"))
-
-
 def _event_details(event_id: str) -> dict:
     _API_PARAMS["timezoneOffset"] = _tz_offset()
     p = {k: v for k, v in _API_PARAMS.items() if k not in ("eventType", "sportId")}
     p["eventId"] = event_id
-    return _get_json(f"{_DETAILS_URL}?{urllib.parse.urlencode(p)}")
+    return _api_get(f"{_DETAILS_URL}?{urllib.parse.urlencode(p)}")
 
 
-def _slug_hu(s: str) -> str:
-    import unicodedata
-    s = unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+def _real_event_url(raw: dict, event_id) -> str | None:
+    """A Real Event meccs oldala az API-válasz azonosítóiból (sport-ID + event-ID).
+    None, ha a válasz nem erre az event-ID-re szól, vagy nincs benne a sport azonosítója.
 
-
-def _event_path(raw: dict) -> str | None:
-    """A meccsoldal címe, a resolve-végponttal igazolva (None: nem azonosítható)."""
-    comp = raw.get("competitors") or []
-    nevek = [f"{comp[0]['name']} vs {comp[1]['name']}"] if len(comp) >= 2 else []
-    nevek.append(raw.get("name") or "")
-    for nev in nevek:
-        path = "/sports/%s/%s/%s/%s" % (_slug_hu(raw["sport"]["name"]),
-                                        _slug_hu(raw["category"]["name"]),
-                                        _slug_hu(raw["champ"]["name"]), _slug_hu(nev))
-        try:
-            req = urllib.request.Request(_RESOLVE_URL + urllib.parse.quote(path),
-                                         headers={"User-Agent": _API_HEADERS["User-Agent"]})
-            with urllib.request.urlopen(req, timeout=20) as r:
-                res = json.loads(r.read().decode("utf-8"))
-        except Exception as e:
-            log(f"  Vegas resolve hiba: {e}")
-            continue
-        if str((res.get("params") or {}).get("eventId")) == str(raw.get("id")):
-            return path
-    return None
+    2026-12-05: a korábbi út a csapatnevekből képzett címet a vegas.hu
+    /altenarSEO/resolve végpontjával igazolta — a végpont megszűnt (HTML-t ad JSON
+    helyett), így minden Real Event tipp „a meccsoldal címe nem azonosítható” hibával
+    elbukott. A jó meccset az azonosítók biztosítják: az oldal az event-ID-re nyílik,
+    a gombot az odd-ID alapján keressük (más meccs oldalán nincs meg)."""
+    try:
+        if int(raw["id"]) != int(event_id):
+            return None
+        return _REAL_EVENT_URL.format(sport_id=int(raw["sport"]["id"]), event_id=int(event_id))
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def place_real_tip(page, tip, username: str, password: str,
@@ -962,14 +983,13 @@ def place_real_tip(page, tip, username: str, password: str,
                         if oid in [i for sor in (m.get("desktopOddIds") or []) for i in sor]
                         or oid in (m.get("oddIds") or [])), None)
 
-        path = _event_path(raw)
-        if not path:
-            out["error"] = "a meccsoldal címe nem azonosítható biztosan"
+        url = _real_event_url(raw, eid)
+        if not url:
+            out["error"] = "a meccs azonosítója hiányzik az API-válaszból"
             log(f"  {out['error']}")
             return "fail"
         try:
-            page.goto("https://vegas.hu" + path, wait_until="domcontentloaded",
-                      timeout=PAGE_GOTO_TIMEOUT)
+            page.goto(url, wait_until="domcontentloaded", timeout=PAGE_GOTO_TIMEOUT)
             try:
                 page.wait_for_selector("button[class*='OddBoxButton']", timeout=12000)
             except Exception:

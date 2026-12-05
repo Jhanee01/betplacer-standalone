@@ -4,6 +4,10 @@ csatornákból jönnek, ezért két Telegram-állapot van (a csatorna-figyelés 
 fiókkal + az értesítő bot), és a fejlécben ott a Beállítások és a Frissítés gomb.
 
 Adat: dashboard_state (a futtató mag írja), a tét: dashboard_state.load_stakes().
+
+Real Event (v5.1.0): a harmadik fül a Vegas-fiók Real Event fogadásait mutatja, saját
+téttel és saját számokkal. A Vegas-kapcsoló (FIFA / Real Event / Mindkettő) a Vegas és
+a Real Event fülön is ott van, futás közben is átállítható.
 """
 from __future__ import annotations
 
@@ -18,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 import dashboard_state as ds
+from config import REAL_EVENT_ENABLED
 from dashboard_state import load_status, load_bets, summary, ago, profit_of
 
 GOLD, GOOD, BAD, WARN = "#FDB900", "#43c98a", "#ef5a5a", "#ff9a3d"
@@ -293,6 +298,7 @@ class MainView(QWidget):
         self.setObjectName("contentView")
         self.setStyleSheet(_STYLE)
         self._office = "tippmixpro"
+        self._real = False            # a REAL EVENT fül: a Vegas-fiók Real Event fogadásai
         self._running = False
         self._cumulative = False
         self._bets_key = None
@@ -333,14 +339,20 @@ class MainView(QWidget):
             btn.clicked.connect(lambda _=False, k=key: self._select(k))
             tabs.addWidget(btn)
             self._office_btns[key] = btn
-        # Real Event: később érkezik — addig szürke, nem kattintható fül
+        # Real Event: a Vegas-fiók Real Event fogadásai (kikapcsolt verzióban szürke)
         real = QPushButton("REAL EVENT")
         real.setFixedHeight(40)
         real.setMinimumWidth(150)
-        real.setEnabled(False)
-        real.setToolTip("Hamarosan elérhető")
-        real.setStyleSheet("QPushButton{background:transparent;color:#5f5f5f;border:2px solid #4f5b62;"
-                           "border-radius:6px;font-size:15px;font-weight:700;padding:0 18px;}")
+        if REAL_EVENT_ENABLED:
+            real.setCursor(Qt.CursorShape.PointingHandCursor)
+            real.setToolTip("Real Event tippek a Vegason — saját téttel")
+            real.clicked.connect(lambda _=False: self._select("real"))
+            self._office_btns["real"] = real
+        else:
+            real.setEnabled(False)
+            real.setToolTip("Hamarosan elérhető")
+            real.setStyleSheet("QPushButton{background:transparent;color:#5f5f5f;border:2px solid #4f5b62;"
+                               "border-radius:6px;font-size:15px;font-weight:700;padding:0 18px;}")
         tabs.addWidget(real)
         tabs.addStretch()
         self.settings_btn = QPushButton("Beállítások")
@@ -401,6 +413,25 @@ class MainView(QWidget):
                     self._toggle_btn, con_btn):
             head.addWidget(wdg, 0, Qt.AlignmentFlag.AlignTop)
         lay.addLayout(head)
+
+        # Vegas-kapcsoló: melyik tippfajtát rakja most a Vegason (futás közben is állítható)
+        self._mode_row = QWidget()
+        mrow = QHBoxLayout(self._mode_row)
+        mrow.setContentsMargins(0, 0, 0, 0)
+        mrow.setSpacing(8)
+        mrow.addWidget(_lbl("A VEGASON MOST RAKJA:", role="label"))
+        self._mode_btns: dict[str, QPushButton] = {}
+        for key, name in ds.VEGAS_MODES:
+            b = QPushButton(name.upper())
+            b.setFixedHeight(32)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, k=key: self._set_mode(k))
+            mrow.addWidget(b)
+            self._mode_btns[key] = b
+        mrow.addWidget(_lbl("futás közben is átállítható", size=11, color=MUTED))
+        mrow.addStretch()
+        self._mode_row.setVisible(False)             # csak a Vegas és a Real Event fülön
+        lay.addWidget(self._mode_row)
 
         # mutatók
         kpis = QHBoxLayout()
@@ -492,7 +523,8 @@ class MainView(QWidget):
         sv.setContentsMargins(14, 12, 14, 12)
         sv.setSpacing(8)
         srow = QHBoxLayout()
-        srow.addWidget(_lbl("Jelenlegi tét", size=12, weight=700, color=MUTED))
+        self._stake_title = _lbl("Jelenlegi tét", size=12, weight=700, color=MUTED)
+        srow.addWidget(self._stake_title)
         srow.addStretch()
         self._stake_lbl = _lbl("—", size=20, weight=700, color=GOLD)
         srow.addWidget(self._stake_lbl)
@@ -519,6 +551,34 @@ class MainView(QWidget):
         sv.addWidget(self._suggest)
         sv.addWidget(self._suggest_btn)
         self._suggested = 0
+        # A Vegason FIFA és Real Event tipp is megy, külön téttel: a másik fajta tétje
+        # itt is látszik és állítható, nem kell érte fület váltani.
+        self._other_box = QWidget()
+        self._other_box.setObjectName("bpOther")     # a téma ne adjon neki saját hátteret
+        self._other_box.setStyleSheet("QWidget#bpOther { background: transparent; }")
+        ov = QVBoxLayout(self._other_box)
+        ov.setContentsMargins(0, 8, 0, 0)
+        ov.setSpacing(6)
+        self._other_title = _lbl("", size=12, weight=700, color=MUTED)
+        ov.addWidget(self._other_title)
+        orow = QHBoxLayout()
+        self._other_spin = QSpinBox()
+        self._other_spin.setRange(100, 1_000_000)
+        self._other_spin.setSingleStep(100)
+        self._other_spin.setSuffix(" Ft")
+        self._other_spin.setGroupSeparatorShown(True)
+        osave = QPushButton("Mentés")
+        osave.setObjectName("bpGold")
+        osave.setCursor(Qt.CursorShape.PointingHandCursor)
+        osave.clicked.connect(lambda: self._save_other_stake(self._other_spin.value()))
+        orow.addWidget(self._other_spin, 1)
+        orow.addWidget(osave)
+        ov.addLayout(orow)
+        # a fenti sortörős felirat miatt a kártya alulbecsüli a magasságát, és ezt a
+        # sort összenyomná — a saját méretét rögzítjük
+        self._other_box.setMinimumHeight(self._other_box.sizeHint().height())
+        self._other_box.setVisible(False)
+        sv.addWidget(self._other_box)
         lay.addWidget(sc)
 
         lay.addStretch()
@@ -630,9 +690,16 @@ class MainView(QWidget):
         self.refresh()
 
     def _select(self, key: str):
-        self._office = key
+        """Fülváltás. A "real" fül a Vegas-fiók Real Event oldala."""
+        self._real = key == "real"
+        self._office = "vegas" if self._real else key
         self._bets_key = None
-        self._vegas_login_btn.setVisible(key == "vegas")
+        self._vegas_login_btn.setVisible(self._office == "vegas")
+        self.refresh()
+
+    def _set_mode(self, mode: str):
+        """A Vegas-kapcsoló átállítása — a futó program a következő tipptől e szerint rak."""
+        ds.save_vegas_mode(mode)
         self.refresh()
 
     def _start_vegas_login(self):
@@ -687,7 +754,20 @@ class MainView(QWidget):
     def _save_stake(self, value: int):
         if value <= 0:
             return
-        ds.save_stake(self._office, value)
+        if self._real:
+            ds.save_real_stake(value, self._office)
+        else:
+            ds.save_stake(self._office, value)
+        self.refresh()
+
+    def _save_other_stake(self, value: int):
+        """A Vegas másik tippfajtájának tétje: a Vegas fülön a Real Eventé, és fordítva."""
+        if value <= 0:
+            return
+        if self._real:
+            ds.save_stake("vegas", value)
+        else:
+            ds.save_real_stake(value, "vegas")
         self.refresh()
 
     def refresh(self):
@@ -701,11 +781,16 @@ class MainView(QWidget):
         offices = st.get("offices", {})
         active = set(st.get("bookmakers") or [])
         stakes = ds.load_stakes()
+        real_stake = ds.load_real_stake("vegas")
+        my_stake = real_stake if self._real else stakes[self._office]
         bets = load_bets(st.get("started_at")) if st else []
+        vegas = self._office == "vegas"
+        mode = ds.load_vegas_mode()
 
         # irodaváltó fülek
+        tab = "real" if self._real else self._office
         for key, btn in self._office_btns.items():
-            if key == self._office:
+            if key == tab:
                 btn.setStyleSheet(f"background:{GOLD};color:#000;border:2px solid {GOLD};"
                                   "border-radius:6px;font-size:15px;font-weight:700;padding:0 18px;")
             else:
@@ -717,7 +802,8 @@ class MainView(QWidget):
         # fejléc
         name = dict(OFFICES)[self._office]
         o = offices.get(self._office, {})
-        self._eyebrow.setText(f"{name.upper()} FIÓK")
+        self._eyebrow.setText(f"REAL EVENT — {name.upper()} FIÓK" if self._real
+                              else f"{name.upper()} FIÓK")
         self._title.setText(MASK if self._hidden["name"] and o.get("account")
                             else o.get("account") or "—")
         meta = []
@@ -726,7 +812,18 @@ class MainView(QWidget):
         meta.append(f"Egyenleg frissítve: {ago(o.get('balance_at'))}")
         if self._running and self._office not in active:
             meta.append("ezen az irodán most nem rak meg tippet")
+        elif vegas and REAL_EVENT_ENABLED and not ds.mode_allows(self._real, "vegas", mode):
+            meta.append(f"{'Real Event' if self._real else 'FIFA'} tippek kikapcsolva (kapcsoló)")
         self._meta.setText("   ·   ".join(meta))
+        # Vegas-kapcsoló
+        self._mode_row.setVisible(vegas and REAL_EVENT_ENABLED)
+        for key, b in self._mode_btns.items():
+            b.setStyleSheet(f"background:{GOLD};color:#000;border:2px solid {GOLD};"
+                            "border-radius:6px;font-size:12px;font-weight:700;padding:0 14px;"
+                            if key == mode else
+                            f"QPushButton{{background:transparent;color:{GOLD};border:2px solid {GOLD};"
+                            "border-radius:6px;font-size:12px;font-weight:700;padding:0 14px;}"
+                            "QPushButton:hover{background:rgba(253,185,0,0.15);}")
         if self._running:
             dry = st.get("dry_run")
             self._pill.setText("TESZT MÓD" if dry else "FUT")
@@ -741,14 +838,14 @@ class MainView(QWidget):
             self._toggle_btn.setText("Indítás")
 
         # mutatók + diagram
-        s = summary(bets, self._office)
+        s = summary(bets, self._office, self._real)
         self._kpi["bets"][0].setText(str(s["bets"]))
         self._kpi["bets"][1].setText(f"{s['open']} nyitott")
         self._kpi["wl"][0].setText(f"{s['won']} – {s['lost']}")
         n = s["won"] + s["lost"]
         self._kpi["wl"][1].setText(f"{s['won'] / n * 100:.0f}% találat" if n else "még nincs elszámolt")
         self._kpi["staked"][0].setText(ft(s["staked_all"]))
-        self._kpi["staked"][1].setText(f"egységnyi tét: {ft(stakes[self._office])}")
+        self._kpi["staked"][1].setText(f"egységnyi tét: {ft(my_stake)}")
         pc = GOOD if s["profit"] >= 0 else BAD
         self._kpi["profit"][0].setText(ft(s["profit"], sign=True))
         self._kpi["profit"][0].setStyleSheet(f"font-size:20px;font-weight:700;color:{pc};")
@@ -762,8 +859,8 @@ class MainView(QWidget):
         self._chart.set_data(s["days"], self._cumulative)
 
         # fogadások listája
-        mine = [r for r in bets if r.get("bookmaker") == self._office][:40]
-        key = (self._office, tuple((r.get("ts"), r.get("outcome"), r.get("result")) for r in mine))
+        mine = ds.of_kind(bets, self._office, self._real)[:40]
+        key = (tab, tuple((r.get("ts"), r.get("outcome"), r.get("result")) for r in mine))
         if key != self._bets_key:
             self._bets_key = key
             self._render_bets(mine)
@@ -793,10 +890,20 @@ class MainView(QWidget):
         bank = (bal + open_stake) if bal is not None else None
         self._bank_row.setText(f"{MASK} Ft" if self._hidden["bank"] and bank is not None else ft(bank))
 
-        stake = stakes[self._office]
+        stake = my_stake
         self._stake_lbl.setText(ft(stake))
         if not self._stake_spin.hasFocus():
             self._stake_spin.setValue(stake)
+        two_kinds = vegas and REAL_EVENT_ENABLED
+        self._stake_title.setText(("Real Event tét" if self._real else "FIFA tét")
+                                  if two_kinds else "Jelenlegi tét")
+        self._other_box.setVisible(two_kinds)
+        if two_kinds:
+            other_stake = stakes["vegas"] if self._real else real_stake
+            self._other_title.setText(f"{'FIFA' if self._real else 'Real Event'} tét a Vegason: "
+                                      f"{ft(other_stake)}")
+            if not self._other_spin.hasFocus():
+                self._other_spin.setValue(other_stake)
         self._suggested = 0
         if bank:
             two = round(bank * 0.02 / 100) * 100
@@ -841,7 +948,9 @@ class MainView(QWidget):
             if item.widget():
                 item.widget().deleteLater()
         if not rows:
-            empty = _lbl("Még nincs megrakási kísérlet ezen az irodán a BetPlacer indulása óta.",
+            empty = _lbl("Még nincs Real Event megrakási kísérlet a BetPlacer indulása óta."
+                         if self._real else
+                         "Még nincs megrakási kísérlet ezen az irodán a BetPlacer indulása óta.",
                          role="muted")
             self._bets_box.addWidget(empty)
             self._bets_box.addStretch()

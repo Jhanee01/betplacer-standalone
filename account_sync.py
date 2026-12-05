@@ -310,6 +310,9 @@ def _vegas_row(b: dict) -> dict:
         line = ""
     return {
         "id": str(b.get("id") or ""),
+        # a kimenetel (odds) és a meccs azonosítója — a Real Event fogadás ezzel párosul
+        "odd": str(s.get("id") or ""),
+        "event": str(s.get("eventId") or ""),
         "placed": _local(b.get("createdDate") or ""),
         "kickoff": _local(s.get("eventDate") or ""),
         "players": frozenset(_players(s.get("eventName"))),
