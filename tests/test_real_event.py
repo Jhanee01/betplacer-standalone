@@ -158,20 +158,31 @@ class StakeTest(TempState):
 
 class SwitchTest(TempState):
     def test_default_is_fifa_only(self):
-        self.assertEqual(ds.load_vegas_mode(), "fifa")
+        self.assertEqual((ds.kind_enabled(False), ds.kind_enabled(True)), (True, False))
         ds.MODE_PATH.write_text("nem json", encoding="utf-8")
-        self.assertEqual(ds.load_vegas_mode(), "fifa")
+        self.assertEqual((ds.kind_enabled(False), ds.kind_enabled(True)), (True, False))
 
-    def test_switch_decides_what_goes_on_vegas(self):
+    def test_mode_decides_what_goes_on_vegas(self):
         allowed = {mode: (ds.mode_allows(False, "vegas", mode), ds.mode_allows(True, "vegas", mode))
                    for mode, _ in ds.VEGAS_MODES}
-        self.assertEqual(allowed, {"fifa": (True, False), "real": (False, True), "both": (True, True)})
+        self.assertEqual(allowed, {"fifa": (True, False), "real": (False, True),
+                                   "both": (True, True), "none": (False, False)})
         for mode, _ in ds.VEGAS_MODES:          # a TippmixPro-t a kapcsoló nem érinti
             self.assertTrue(ds.mode_allows(False, "tippmixpro", mode))
 
-    def test_saved_mode_is_read_back(self):
-        ds.save_vegas_mode("both")
-        self.assertEqual(ds.load_vegas_mode(), "both")
+    def test_each_kind_is_switched_on_its_own(self):
+        ds.set_kind_enabled(True, True)                     # Real Event BE, a FIFA marad
+        self.assertEqual((ds.kind_enabled(False), ds.kind_enabled(True)), (True, True))
+        ds.set_kind_enabled(False, False)                   # FIFA KI, a Real Event marad
+        self.assertEqual((ds.kind_enabled(False), ds.kind_enabled(True)), (False, True))
+        ds.set_kind_enabled(True, False)                    # mindkettő KI
+        self.assertEqual((ds.kind_enabled(False), ds.kind_enabled(True)), (False, False))
+        ds.set_kind_enabled(False, True)
+        self.assertEqual(ds.load_vegas_mode(), "fifa")
+
+    def test_a_file_saved_by_5_1_0_is_still_valid(self):
+        ds.MODE_PATH.write_text('{"mode": "both"}', encoding="utf-8")
+        self.assertEqual((ds.kind_enabled(False), ds.kind_enabled(True)), (True, True))
         ds.save_vegas_mode("ervenytelen")
         self.assertEqual(ds.load_vegas_mode(), "both")
 
@@ -242,26 +253,47 @@ class MainViewTest(TempState):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_real_event_tab_switch_and_two_stakes(self):
+    def test_each_tab_has_its_own_switch_and_stake(self):
         from main_view import MainView
         ds.save_stake("vegas", 2000)
         ds.save_real_stake(1000)
-        v = MainView("5.1.0")
-        self.assertTrue(v._other_box.isHidden() and v._mode_row.isHidden())     # TippmixPro fül
+        v = MainView("5.1.2")
+        self.assertTrue(v._mode_row.isHidden())                       # TippmixPro fül: nincs kapcsoló
+        self.assertEqual(v._stake_title.text(), "Jelenlegi tét")
+        self.assertFalse(hasattr(v, "_other_spin"))                   # nincs második tét-mező
         v._select("vegas")
-        self.assertFalse(v._other_box.isHidden() or v._mode_row.isHidden())
-        self.assertEqual(v._stake_title.text(), "FIFA tét")
-        self.assertEqual((v._stake_spin.value(), v._other_spin.value()), (2000, 1000))
-        v._save_other_stake(1500)                        # a Real Event tét a Vegas fülről
+        self.assertFalse(v._mode_row.isHidden())
+        self.assertEqual(v._mode_label.text(), "FIFA TIPPEK MEGRAKÁSA:")
+        self.assertEqual((v._stake_title.text(), v._stake_spin.value()), ("FIFA tét", 2000))
         v._office_btns["real"].click()
         self.assertEqual((v._office, v._real), ("vegas", True))
-        self.assertEqual(v._stake_title.text(), "Real Event tét")
-        self.assertEqual((v._stake_spin.value(), v._other_spin.value()), (1500, 2000))
+        self.assertEqual(v._mode_label.text(), "REAL EVENT MEGRAKÁSA:")
+        self.assertEqual((v._stake_title.text(), v._stake_spin.value()), ("Real Event tét", 1000))
         self.assertIn("REAL EVENT", v._eyebrow.text())
+        self.assertIn("ki van kapcsolva", v._meta.text())             # alapból a Real Event KI
         v._save_stake(1800)
         self.assertEqual((ds.load_real_stake(), ds.load_stakes()["vegas"]), (1800, 2000))
-        v._mode_btns["both"].click()
-        self.assertEqual(ds.load_vegas_mode(), "both")
+        v._mode_btns[True].click()                                    # Real Event BE
+        self.assertEqual((ds.kind_enabled(False), ds.kind_enabled(True)), (True, True))
+        self.assertNotIn("ki van kapcsolva", v._meta.text())
+        v._select("vegas")
+        v._mode_btns[False].click()                                   # FIFA KI a Vegas fülön
+        self.assertEqual((ds.kind_enabled(False), ds.kind_enabled(True)), (False, True))
+        self.assertIn("FIFA megrakás ki van kapcsolva", v._meta.text())
+
+    def test_real_event_tab_warns_when_not_a_channel_member(self):
+        from main_view import MainView
+        ds.begin_run(False, ["vegas"])
+        ds.set_telegram("watcher", "ok", channels={"Vegas": True}, unreachable=["Real Vegas"])
+        v = MainView("5.1.2")
+        v.set_running(True)
+        v._select("real")
+        self.assertIn("NEM tagja a Real Event csatornának", v._meta.text())
+        v._select("vegas")
+        self.assertNotIn("csatornának", v._meta.text())
+        ds.set_telegram("watcher", "ok", channels={"Vegas": True, "Real Vegas": True}, unreachable=[])
+        v._select("real")
+        self.assertNotIn("csatornának", v._meta.text())
 
     def test_each_tab_lists_its_own_bets(self):
         from main_view import MainView

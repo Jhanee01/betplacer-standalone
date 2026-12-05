@@ -9,7 +9,7 @@ Fájlok a program mappájában:
   betplacer_account_settled.json  a fiókok lezárt fogadásai (az elszámoláshoz)
   bet_stakes.json              irodánkénti tét (a főablakban állítható); a Real Event
                                tét külön kulcson ("real_vegas") él ugyanitt
-  vegas_bet_mode.json          a Vegas-kapcsoló: FIFA / Real Event / mindkettő
+  vegas_bet_mode.json          mit rak a Vegason: a FIFA és a Real Event külön BE/KI
 
 A „munkamenet” a PROGRAM indulásától tart: a Leállítás/Indítás nem nullázza az
 „indítás óta” statisztikát, csak a program újraindítása.
@@ -219,10 +219,13 @@ def save_real_stake(stake: int, bm: str = "vegas"):
     _atomic_write(STAKES_PATH, json.dumps(data, indent=2))
 
 
-# ── Vegas-kapcsoló (v5.1.0) ───────────────────────────────────────────────────
-# A Vegason FIFA és Real Event tipp is megrakható; a kapcsoló dönti el, melyik megy.
-# A futtató mag minden beérkező tippnél frissen olvassa → futás közben is átállítható.
-VEGAS_MODES = [("fifa", "FIFA"), ("real", "Real Event"), ("both", "Mindkettő")]
+# ── Mit rak a Vegason (v5.1.0; v5.1.2: fülenkénti BE/KI) ──────────────────────
+# A Vegason FIFA és Real Event tipp is megrakható, egymástól függetlenül ki-be
+# kapcsolva: a FIFA-t a Vegas fül, a Real Eventet a Real Event fül kapcsolója állítja.
+# A futtató mag minden beérkező tippnél frissen olvassa → futás közben is állítható.
+# A fájl egyetlen szót tárol (az 5.1.0-s fájlok változatlanul érvényesek).
+VEGAS_MODES = [("fifa", "csak FIFA"), ("real", "csak Real Event"),
+               ("both", "FIFA és Real Event"), ("none", "egyik sem")]
 VEGAS_MODE_DEFAULT = "fifa"
 
 
@@ -240,10 +243,22 @@ def save_vegas_mode(mode: str):
 
 
 def mode_allows(real: bool, bookmaker: str, mode: str) -> bool:
-    """Megrakható-e most a tipp a kapcsoló szerint. Csak a Vegast érinti."""
+    """Megrakható-e most a tipp. Csak a Vegast érinti."""
     if bookmaker != "vegas":
         return True
-    return mode == "both" or (mode == "real") == real
+    return mode == "both" or mode == ("real" if real else "fifa")
+
+
+def kind_enabled(real: bool) -> bool:
+    """Be van-e kapcsolva a Vegason a FIFA (real=False) / a Real Event (real=True) megrakása."""
+    return mode_allows(real, "vegas", load_vegas_mode())
+
+
+def set_kind_enabled(real: bool, on: bool):
+    """Az egyik fajta ki-be kapcsolása; a másik állása nem változik."""
+    fifa = on if not real else kind_enabled(False)
+    rl = on if real else kind_enabled(True)
+    save_vegas_mode("both" if fifa and rl else "fifa" if fifa else "real" if rl else "none")
 
 
 # ══════════════════════════════════════════════════════════════════════════════

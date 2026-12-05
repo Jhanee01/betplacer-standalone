@@ -12,11 +12,11 @@ import secrets
 from paths import APP_DIR
 
 # Klasszikus semver. Minden kiadás előtt EZT kell emelni (lásd make_release.bat).
-APP_VERSION = "5.1.1"
+APP_VERSION = "5.1.2"
 
 # Real Event (valódi foci/kézi/kosár tippek) — v5.1.0 óta ÉL, a Vegason: a Real Event
-# csatorna tippjeit a Vegas-motor rakja, saját téttel. Hogy épp a FIFA, a Real Event
-# vagy mindkettő megy, azt a főablak Vegas-kapcsolója dönti (alapból csak FIFA).
+# csatorna tippjeit a Vegas-motor rakja, saját téttel. A FIFA megrakását a Vegas fül,
+# a Real Eventét a Real Event fül BE/KI kapcsolója állítja (alapból csak a FIFA megy).
 # False: a Real Event csatornát a program nem figyeli, a lapja szürke.
 REAL_EVENT_ENABLED = True
 

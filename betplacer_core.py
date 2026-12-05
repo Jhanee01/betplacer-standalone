@@ -253,10 +253,10 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
     for src in BOOKMAKER_ENV:
         state = "AKTÍV" if src in cfg.sources else "KIKAPCSOLVA"
         log(f"{SOURCE_LABEL[src]}: {state}", "ok" if src in cfg.sources else "muted")
-    start_mode = ds.load_vegas_mode()
+    real_on_start = ds.kind_enabled(True)
     if "real_vegas" in cfg.sources:
-        log(f"Vegas-kapcsoló: {dict(ds.VEGAS_MODES)[start_mode]} "
-            f"(a főablak Vegas fülén futás közben is átállítható)", "muted")
+        log(f"A Vegason most megy: {dict(ds.VEGAS_MODES)[ds.load_vegas_mode()]} "
+            f"(a Vegas és a Real Event fülön futás közben is kapcsolható)", "muted")
 
     # Stratégiánkénti tét — induláskori pillanatkép irodánként (a GUI futás közben
     # zárolja a szerkesztést). Ha egy stratégiához nincs külön tét, az iroda alap
@@ -686,6 +686,7 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
     acc_task.add_done_callback(tasks.discard)
 
     channel_ok: dict = {}       # csatorna-felirat → tagja-e a fiók (elérhető-e)
+    unreachable: set = set()    # nem kötelező csatorna (Real Event), amelynek a fiók nem tagja
 
     def _watch_log(msg: str, kind: str = "info"):
         """A figyelő eseményei a naplóba + a csatorna-figyelés állapota a főablaknak.
@@ -695,13 +696,20 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
         m = _re.match(r"\[([^\]]+)\] Csatorna (rendben|nem található)", msg)
         if m:
             channel_ok[m.group(1)] = m.group(2) == "rendben"
+        m = _re.match(r"\[([^\]]+)\] A csatorna ezzel a Telegram-fiókkal nem érhető el", msg)
+        if m:
+            # kikapcsolt Real Event mellett ez nem hiba — de a Real Event fül kiírja, hogy
+            # a bekapcsolás előtt be kell lépni a csatornába
+            unreachable.add(m.group(1))
         if "Figyelés aktív" in msg or "kapcsolat helyreállt" in msg:
             missing = [c for c, ok in channel_ok.items() if not ok]
             ds.set_telegram("watcher", "partial" if missing else "ok", channels=dict(channel_ok),
+                            unreachable=sorted(unreachable),
                             error=("Nem tagja a csatornának: " + ", ".join(missing)) if missing else "")
         elif "Csatlakozás a Telegramhoz" in msg:
             channel_ok.clear()
-            ds.set_telegram("watcher", "connecting", channels={}, error="")
+            unreachable.clear()
+            ds.set_telegram("watcher", "connecting", channels={}, unreachable=[], error="")
         elif "Egyik csatorna sem" in msg:
             ds.set_telegram("watcher", "error", channels=dict(channel_ok),
                             error="A fiók egyik tipp-csatornának sem tagja")
@@ -717,12 +725,11 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
         if tip.bookmaker not in engines:
             log(f"[{tip.bookmaker_label}] az iroda nem aktív — tipp kihagyva: {tip}", "muted")
             return
-        # Vegas-kapcsoló: frissen olvasva, így futás közben is átállítható
+        # A fülenkénti BE/KI kapcsoló: frissen olvasva, így futás közben is állítható
         is_real = getattr(tip, "kind", "") == "real"
-        mode = ds.load_vegas_mode()
-        if not ds.mode_allows(is_real, tip.bookmaker, mode):
-            log(f"[{tip.bookmaker_label}] a Vegas-kapcsoló most „{dict(ds.VEGAS_MODES)[mode]}” — "
-                f"tipp kihagyva: {tip}", "muted")
+        if not ds.mode_allows(is_real, tip.bookmaker, ds.load_vegas_mode()):
+            log(f"[{tip.bookmaker_label}] a {'Real Event' if is_real else 'FIFA'} megrakás ki van "
+                f"kapcsolva — tipp kihagyva: {tip}", "muted")
             return
         # Dedup kulcs: az üzenet csak időpontot tartalmaz (dátumot nem),
         # ezért a feldolgozás dátumát is beletesszük — így nincs napok közti ütközés.
@@ -752,8 +759,8 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
                       if s.bookmaker in engines},
             on_tip=on_tip,
             strategy_filter=cfg.strategy, stop_event=stop_event,
-            # amíg a kapcsoló csak FIFA-n áll, a Real Event csatorna hiánya nem hiba
-            optional={"real_vegas"} if start_mode == "fifa" else (),
+            # amíg a Real Event ki van kapcsolva, a csatornájának hiánya nem hiba
+            optional=() if real_on_start else {"real_vegas"},
             log=_watch_log,   # a figyelő eseményei a naplóba + állapot a főablaknak
         )
     finally:

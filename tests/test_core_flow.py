@@ -138,14 +138,29 @@ class CoreFlowTest(unittest.TestCase):
         self.run_with(script)
         self.assertEqual(FakeEngine.calls, [("fifa", 2000)])
         self.assertEqual(ds.of_kind(ds.load_bets(None), "vegas", real=True), [])
-        self.assertTrue(any("Vegas-kapcsoló most „FIFA”" in m for m in self.log))
+        self.assertTrue(any("Real Event megrakás ki van kapcsolva" in m for m in self.log))
         self.assertEqual(set(self.watcher_args["optional"]), {"real_vegas"})
+
+    def test_missing_real_event_channel_is_reported_to_the_main_window(self):
+        async def script(on_tip):
+            say = self.watcher_args["log"]
+            say("Csatlakozás a Telegramhoz...", "muted")
+            say("[Vegas] Csatorna rendben: „FIFA”", "ok")
+            say("[Real Vegas] A csatorna ezzel a Telegram-fiókkal nem érhető el — innen nem jön tipp.", "muted")
+            say("Figyelés aktív. Várom a tippeket…", "ok")
+            self.watching = dict(ds.load_status()["telegram"]["watcher"])
+            return 0
+
+        self.run_with(script)
+        # nem hiba (a Real Event ki van kapcsolva), de a főablak tud róla
+        self.assertEqual((self.watching["state"], self.watching["unreachable"]), ("ok", ["Real Vegas"]))
 
     def test_switch_and_stake_changed_while_running(self):
         async def script(on_tip):
             on_tip(real_tip())                        # FIFA-n áll → kimarad
             await asyncio.sleep(0.1)
-            ds.save_vegas_mode("real")                # átállítás és új tét futás közben
+            ds.set_kind_enabled(True, True)           # Real Event BE, FIFA KI, új tét — futás közben
+            ds.set_kind_enabled(False, False)
             ds.save_real_stake(3000)
             t = real_tip()
             t.odds_id = "4927951999"                  # egy következő Real Event tipp
