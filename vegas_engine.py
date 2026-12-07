@@ -965,6 +965,59 @@ _EXPAND_MARKET_JS = """(nev) => {
 }"""
 
 
+# A meccsoldal fülei (Népszerű, Büntető lapok, Szögletrúgások…) — a nevük az API
+# marketGroups[].name-je. Megjelöljük, a kattintás human_click-kel megy.
+_MARK_TAB_JS = """(nev) => {
+  function* walk(r){ for (const e of r.querySelectorAll('*')) { yield e; if (e.shadowRoot) yield* walk(e.shadowRoot); } }
+  for (const b of walk(document)) {
+    if (b.tagName === 'BUTTON' && /EventDetailsTabContainer/.test(b.className)
+        && (b.innerText || '').trim() === nev) {
+      b.scrollIntoView({block: 'center', inline: 'center'}); b.setAttribute('data-fbp-tab', nev); return true;
+    }
+  }
+  return false;
+}"""
+
+
+def _market_tabs(raw: dict, market_id) -> list[str]:
+    """A piacot tartalmazó fülek nevei, ahol a gombot keresni lehet (a Népszerű
+    kivételével, ott már kerestük), végül az „Összes”. Csak a sima (type 0) fülek:
+    a Fogadáskészítő (type 3) kattintása kötésbe tenné a kimenetelt.
+    2026-12-07: a lapos piacok (Büntetőlapok száma) nem a Népszerű fülön vannak,
+    így a tipp „odds-gomb nem található”-val rendre elbukott."""
+    nevek = []
+    for g in sorted(raw.get("marketGroups") or [], key=lambda g: g.get("sortOrder") or 0):
+        nev = (g.get("name") or "").strip()
+        if (g.get("type") == 0 and nev and nev != "Népszerű" and market_id is not None
+                and market_id in (g.get("marketIds") or [])):
+            nevek.append(nev)
+    return nevek + ["Összes"]
+
+
+def _find_on_tabs(page, oid: int, piacnev: str | None, fulek: list[str]) -> dict | None:
+    """A gomb keresése a piac füleit sorra véve (csukott piacot kinyitva)."""
+    for nev in fulek:
+        try:
+            if not page.evaluate(_MARK_TAB_JS, nev):
+                continue
+            page.wait_for_timeout(random.randint(300, 700))
+            human_click(page, page.locator(f"[data-fbp-tab='{nev}']").first)
+            page.wait_for_timeout(random.randint(1500, 2500))
+        except Exception as e:
+            log(f"  fül-váltás hiba ({nev}): {e}")
+            continue
+        found = page.evaluate(_MARK_ODD_JS, oid)
+        if not found and piacnev and page.evaluate(_EXPAND_MARKET_JS, piacnev):
+            page.wait_for_timeout(random.randint(400, 900))
+            human_click(page, page.locator("[data-fbp-market='1']").first)
+            page.wait_for_timeout(random.randint(1000, 1800))
+        found = found or _find_odd(page, oid)
+        if found:
+            log(f"  a kimenetel a(z) '{nev}' fülön")
+            return found
+    return None
+
+
 def _event_details(event_id: str) -> dict:
     _API_PARAMS["timezoneOffset"] = _tz_offset()
     p = {k: v for k, v in _API_PARAMS.items() if k not in ("eventType", "sportId")}
@@ -1018,9 +1071,10 @@ def place_real_tip(page, tip, username: str, password: str,
                             f"fogadás kihagyva")
             log(f"  {out['error']}")
             return "skipped"
-        piacnev = next((m.get("name") for m in raw.get("markets", [])
-                        if oid in [i for sor in (m.get("desktopOddIds") or []) for i in sor]
-                        or oid in (m.get("oddIds") or [])), None)
+        piac = next((m for m in raw.get("markets", [])
+                     if oid in [i for sor in (m.get("desktopOddIds") or []) for i in sor]
+                     or oid in (m.get("oddIds") or [])), None) or {}
+        piacnev = piac.get("name")
 
         url = _real_event_url(raw, eid)
         if not url:
@@ -1054,6 +1108,10 @@ def place_real_tip(page, tip, username: str, password: str,
             page.wait_for_timeout(random.randint(1000, 1800))
             found = _find_odd(page, oid)
         if not found:
+            # a piac nem a Népszerű fülön van (pl. lapok, szögletek) → a saját fülén
+            found = _find_on_tabs(page, oid, piacnev, _market_tabs(raw, piac.get("id")))
+        if not found:
+            out["error"] = f"a kimenetel gombja nem található a meccsoldalon (piac: {piacnev})"
             log(f"  odds-gomb nem található az oldalon (odd {oid}, piac {piacnev})")
             screenshot(page, f"real_vegas_odds_nem_talalt_{attempt}")
             continue

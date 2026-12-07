@@ -308,5 +308,27 @@ class MainViewTest(TempState):
         self.assertEqual(v._kpi["staked"][0].text().replace("\xa0", " "), "1 000 Ft")
 
 
+class VegasMarketTabsTest(unittest.TestCase):
+    """A Népszerű fülön nem szereplő piac (2026-12-07: Venezia–Sassuolo „Büntetőlapok
+    száma”, Gabesz75 gépén is elbukott) gombját a saját fülén kell keresni."""
+
+    RAW = {"marketGroups": [
+        {"id": 1, "type": 0, "sortOrder": 0, "name": "Népszerű", "marketIds": [10]},
+        {"id": 23, "type": 3, "sortOrder": 3, "name": "Fogadáskészítő", "marketIds": [10, 77]},
+        {"id": 6, "type": 0, "sortOrder": 9, "name": "Büntető lapok", "marketIds": [77]},
+        {"id": 5, "type": 0, "sortOrder": 8, "name": "Szögletrúgások", "marketIds": [55]},
+    ]}
+
+    def test_card_market_tab_then_all(self):
+        self.assertEqual(vegas_engine._market_tabs(self.RAW, 77), ["Büntető lapok", "Összes"])
+
+    def test_bet_builder_and_popular_skipped(self):
+        self.assertEqual(vegas_engine._market_tabs(self.RAW, 10), ["Összes"])
+
+    def test_unknown_market_falls_back_to_all(self):
+        self.assertEqual(vegas_engine._market_tabs(self.RAW, None), ["Összes"])
+        self.assertEqual(vegas_engine._market_tabs({}, 77), ["Összes"])
+
+
 if __name__ == "__main__":
     unittest.main()
