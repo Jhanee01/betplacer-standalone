@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 import account_sync
 import dashboard_state as ds
+import hibakoveto
 
 
 # ── Esemény-újrapróbálás (csak az adott tippre vonatkozik) ────────────────────
@@ -235,6 +236,14 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
     from telegram_watcher import start_watcher
     from tip_parser import ParsedTip
 
+    # Minden naplósor a hibakövetés előzményei közé is bekerül (nem küld semmit,
+    # csak a következő hibajelentés mellé csatolódik).
+    _log_eredeti = log
+
+    def log(msg, kind="info"):
+        hibakoveto.nyom(msg, kind)
+        _log_eredeti(msg, kind)
+
     def _foot(text):
         if foot:
             foot(text)
@@ -367,6 +376,7 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
             log(f"[{label}] Bejelentkezés sikertelen: {e} — ez az iroda most kimarad.",
                 "error")
             traceback.print_exc()
+            hibakoveto.hiba("Bejelentkezés sikertelen", iroda=label, kivetel=e)
             # FONTOS: a start() hibázhat a Chromium elindítása UTÁN is
             # (pl. sikertelen login) — ilyenkor is be kell zárni a böngészőt.
             try:
@@ -415,6 +425,7 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
             await loop.run_in_executor(ex, eng.start)
         except Exception as e:
             log(f"[{label}] A böngésző újraindítása sikertelen: {e}", "error")
+            hibakoveto.hiba("Böngésző-újraindítás sikertelen", iroda=label, kivetel=e)
             return False
         log(f"[{label}] Böngésző újraindítva, belépve.", "ok")
         return True
@@ -514,6 +525,8 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
                 except Exception as e:
                     log(f"{tag} Kivétel a fogadás során: {e}", "error")
                     traceback.print_exc()
+                    hibakoveto.hiba("Kivétel a fogadás során", iroda=tip.bookmaker_label,
+                                    kivetel=e, tipp=tip)
                     _foot("Hiba")
                     _status(key, tip, "fail", "kivétel")
                     ds.log_bet(tip, "failed", tip_stake, "kivétel a fogadás során", cfg.dry_run)
@@ -547,6 +560,8 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
 
             if result == "fail":
                 log(f"{tag} [BET_FAIL] {tip}" + (f" — {reason}" if reason else ""), "fail")
+                hibakoveto.hiba("Sikertelen fogadás", iroda=tip.bookmaker_label,
+                                ok=reason or "ismeretlen ok", tipp=tip)
                 _foot("Fogadás sikertelen")
                 _status(key, tip, "fail")
                 ds.log_bet(tip, "failed", tip_stake, reason, cfg.dry_run)
@@ -591,6 +606,8 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
                         return
                     continue
                 log(f"{tag} [BET_FAIL] esemény {event_retries - 1}x nem volt megtalálható: {tip}", "fail")
+                hibakoveto.hiba("Az esemény nem található", iroda=tip.bookmaker_label,
+                                ok=reason or "az esemény nem található", tipp=tip)
                 _foot("Esemény nem található")
                 _status(key, tip, "fail", "esemény nincs")
                 ds.log_bet(tip, "failed", tip_stake, reason or "az esemény nem található", cfg.dry_run)

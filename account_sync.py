@@ -213,29 +213,69 @@ def _fetch_tmx(context, page, since: str) -> list:
     return [_tmx_row(b) for b in bets]
 
 
+_VEGAS_HISTORY_MARKER = "widgetExpandedBetHistory"
+
+
+def _vegas_history_page(page, make_body) -> tuple:
+    """A Fogadásaim-oldal megnyitása úgy, hogy az oldal SAJÁT előzmény-kérése menjen
+    ki, csak a törzsét írjuk át (`make_body(eredeti_törzs) -> új törzs`).
+    Visszaad: (HTTP-státusz, válasz szövege, sikerült-e az átírás).
+
+    2026-12-07 (a dashboard BetPlacer javítása alapján): korábban a kérést saját
+    fetch()-csel küldtük újra (credentials: 'omit', csak az authorization / content-type /
+    accept fejléccel). 2026-12-01 óta ez HTTP 200-at, de MINDIG üres listát adott, miközben
+    a fogadások a számlán voltak — a számla-szinkron emiatt minden Vegas-tippet „nincs a
+    számlán” eltérésnek jelzett. Így a hitelesítés pontosan az, amit az oldal használ."""
+    seen: dict = {}
+
+    def _match(u: str) -> bool:
+        return _VEGAS_HISTORY_MARKER in u
+
+    def _handler(route):
+        req = route.request
+        if req.method != "POST" or "new" in seen:
+            route.continue_()
+            return
+        orig = req.post_data or ""
+        try:
+            new = make_body(orig)
+        except ValueError:
+            new = orig
+        seen.update(orig=orig, new=new)
+        route.continue_(post_data=new)
+
+    page.route(_match, _handler)
+    try:
+        with page.expect_response(lambda r: _match(r.url) and r.request.method == "POST",
+                                  timeout=45000) as info:
+            page.goto(_VEGAS_MYBETS_URL, wait_until="domcontentloaded", timeout=60000)
+        resp = info.value
+        return resp.status, resp.text(), "new" in seen
+    finally:
+        try:
+            page.unroute(_match, _handler)
+        except Exception:
+            pass
+
+
 def _fetch_vegas(context, page, since: str) -> list:
-    first = _capture(context, page, _VEGAS_MYBETS_URL, "widgetExpandedBetHistory")
     date_from = (datetime.strptime(since, "%Y-%m-%d") - timedelta(hours=2)
                  ).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     date_to = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     bets, seen = [], set()
     for page_no in range(1, 41):
-        body = dict(json.loads(first["body"] or "{}"), dateFrom=date_from, dateTo=date_to,
-                    pageNumber=page_no, pageSize=50, statuses=_VEGAS_SETTLED)
-        # 2026-10-21 óta a context.request (nem böngésző-kérés) 403-at kap a Cloudflare-től
-        # → az oldalon belüli fetch. Kereszt-domaines: csak a nem tiltott fejlécek mennek,
-        # sütik nélkül (a credentials:'include' „Failed to fetch”-et ad).
-        headers = {k: v for k, v in first["headers"].items()
-                   if k.lower() in ("authorization", "content-type", "accept")}
-        resp = page.evaluate(
-            """async ([url, headers, body]) => {
-                const r = await fetch(url, {method: 'POST', headers, body, credentials: 'omit',
-                                            signal: AbortSignal.timeout(30000)});
-                return {status: r.status, text: await r.text()};
-            }""", [first["url"], headers, json.dumps(body)])
-        if resp["status"] != 200:
-            raise RuntimeError(f"bet-history HTTP {resp['status']}")
-        data = json.loads(resp["text"])
+        def _body(orig: str, page_no=page_no) -> str:
+            return json.dumps(dict(json.loads(orig or "{}"), dateFrom=date_from,
+                                   dateTo=date_to, pageNumber=page_no, pageSize=50,
+                                   statuses=_VEGAS_SETTLED))
+
+        status, text, rewritten = _vegas_history_page(page, _body)
+        if status != 200:
+            raise RuntimeError(f"bet-history HTTP {status}")
+        if not rewritten:
+            # az eredeti (nyitott fogadásokat kérő) válasz nem jó helyette
+            raise RuntimeError("bet-history: a lekérés átírása nem sikerült")
+        data = json.loads(text)
         page_bets = data.get("bets") if isinstance(data, dict) else None
         if not isinstance(page_bets, list):
             raise RuntimeError("bet-history: váratlan válasz")

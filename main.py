@@ -103,6 +103,12 @@ def main():
     if args.dry_run:
         os.environ["BET_DRY_RUN"] = "1"
 
+    # Hibakövetés (GlitchTip) — a .env és a dry-run beállítás után, hogy a titkok
+    # kiszűréséhez és a környezet (éles / dry-run) megjelöléséhez már minden meglegyen.
+    import config
+    import hibakoveto
+    _log(hibakoveto.indit(config.APP_VERSION))
+
     # ── GUI mód (alapértelmezett) ────────────────────────────────────────────
     if not args.no_gui:
         try:

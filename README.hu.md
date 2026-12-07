@@ -117,6 +117,24 @@ Csatorna: (beállítva)  |  Tét: [ 500 ] Ft    [▶ Indítás]
 
 ---
 
+## Hibakövetés (5.2.0 óta)
+
+Ha a megrakás nem sikerül, vagy a program hibára fut, a hiba leírása automatikusan
+eljut a fejlesztőhöz (egy saját GlitchTip-szerverre), így nem kell képernyőképet
+küldened, hogy kiderüljön, mi történt.
+
+- **Mi megy el:** a hiba oka, a tipp (meccs, piac, odds), az előtte lévő lépések a
+  naplóból, a program verziója, a gép neve és a Windows-felhasználó neve.
+- **Mi NEM megy el:** a Tippmixpro / Vegas felhasználóneved és jelszavad, a
+  telefonszámod, a Telegram- és bot-kulcsaid. A program ezeket küldés előtt
+  kitakarja („[rejtve]”), akkor is, ha egy hibaüzenet szövegében szerepelnének.
+- **Kikapcsolás:** írd be a `.env` fájlba ezt a sort, és indítsd újra a programot:
+  ```
+  BETPLACER_HIBAKOVETES=0
+  ```
+
+---
+
 ## Alvó mód
 
 Amíg a BetPlacer fut (Indítás után), a program **megakadályozza, hogy a gép
@@ -277,6 +295,7 @@ standalone_betplacer/
 ├── telegram_watcher.py  ← Telegram figyelő
 ├── tip_parser.py        ← üzenet értelmező
 ├── notifier.py          ← értesítő bot (sikertelen fogadás → push)
+├── hibakoveto.py        ← hibajelentés a fejlesztőnek (GlitchTip), titkok nélkül
 ├── remote/              ← távoli vezérlő (mobil web: élő log + újraindítás)
 │   ├── server.py        ← FastAPI + uvicorn webszerver (háttérszálon)
 │   └── static/index.html← mobil felület

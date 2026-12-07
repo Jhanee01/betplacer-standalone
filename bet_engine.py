@@ -15,6 +15,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 
+import hibakoveto
 from tip_parser import ParsedTip
 from paths import APP_DIR
 
@@ -117,6 +118,7 @@ def _install_resource_blocker(page):
 
 def log(msg: str):
     print(f"[bet] {datetime.now().strftime('%H:%M:%S')} {msg}", flush=True)
+    hibakoveto.nyom(msg, "motor")   # a következő hibajelentés előzményei közé
 
 
 SCREENSHOT_LIMIT = 500   # ennyi png felett a logs mappa ürül
@@ -140,6 +142,7 @@ def screenshot(page, label: str):
     try:
         page.screenshot(path=str(path))
         log(f"  kép → {path.name}")
+        hibakoveto.kep(path.name)
     except Exception:
         pass
 
@@ -846,6 +849,16 @@ def fill_stake(page, ctx, stake: int):
     raise RuntimeError(f"a tét ({stake} Ft) nem íródott be a szelvénybe")
 
 
+FOGAD_WAIT_MS = 10_000     # ennyit várunk a szelvény „Fogadok” gombjára
+
+
+def _button_ready(btn) -> bool:
+    try:
+        return btn.count() > 0 and btn.is_enabled()
+    except Exception:
+        return False
+
+
 def confirm_bet(page, ctx, dry_run: bool) -> bool:
     if dry_run:
         log("  [DRY RUN] fogadas kihagyva")
@@ -853,6 +866,15 @@ def confirm_bet(page, ctx, dry_run: bool) -> bool:
         return True
     ensure_real_tab(ctx)
     fogad = ctx.locator("button.BetslipFooter__PlaceBetButton").first
+    # A tét beírása után a gomb néha még nincs kész (halvány, inaktív), az azonnali
+    # keresés pedig „nem található”-val feladta — a dashboard BetPlacerben 2026-12-05-én
+    # emiatt maradt ki egy tipp (v3.2.12). Várunk, amíg kattintható lesz.
+    waited = 0
+    while waited < FOGAD_WAIT_MS and not _button_ready(fogad):
+        page.wait_for_timeout(400)
+        waited += 400
+    if waited:
+        log(f"  Fogadok gomb megvárva ({waited / 1000:.1f} mp)")
     if fogad.count() == 0:
         screenshot(page, "fogad_gomb_nem_talalt")
         log("  Fogadok gomb nem talalhato!")

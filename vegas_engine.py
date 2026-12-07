@@ -711,10 +711,51 @@ def _slip_text(page) -> str:
         return ""
 
 
+# Keskeny ablakban (kb. 1300 képpont alatt) a Vegas a szelvényt nem oldalt nyitja ki,
+# hanem a jobb alsó sarokba csukja: „1 FOGADÓSZELVÉNY” jelvény, tét-mező nélkül.
+# A dashboard BetPlacerben 2026-12-05-én emiatt jött minden tippre „szelvény nem
+# jelent meg” (v3.2.14) — kisebb laptop-képernyőn ugyanez történne.
+_SLIP_BADGE_SEL = "[class*='OverlayWidgetContainer'] [class*='BetSlipHeaderContainer']"
+
+
+def _expand_slip(page) -> bool:
+    """Az összecsukott (jelvénnyé zsugorodott) szelvény kinyitása. True, ha kattintott."""
+    try:
+        if page.locator(f"{_STAKE_SEL} >> visible=true").count() > 0:
+            return False                                  # már nyitva van
+        badge = page.locator(f"{_SLIP_BADGE_SEL} >> visible=true").first
+        if badge.count() == 0:
+            return False
+        human_click(page, badge)
+        page.wait_for_timeout(1500)
+        log("  összecsukott szelvény kinyitva (keskeny ablak)")
+        return True
+    except Exception as e:
+        log(f"  szelvény kinyitása nem sikerült: {e}")
+        return False
+
+
+def _wait_stake(page, timeout_ms: int = 12000) -> bool:
+    """Megvárja a szelvény tét-mezőjét; ha a szelvény összecsukva jelent meg, kinyitja."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    opened = 0
+    while time.monotonic() < deadline:
+        if page.locator(f"{_STAKE_SEL} >> visible=true").count() > 0:
+            return True
+        if opened < 2 and _expand_slip(page):
+            opened += 1
+            continue
+        page.wait_for_timeout(400)
+    return page.locator(f"{_STAKE_SEL} >> visible=true").count() > 0
+
+
 def _clear_slip(page):
     """Üres szelvénnyel indulunk — egy korábbi (pl. félbemaradt) kiválasztás ne
     kerüljön kötésbe az új tippel."""
     btn = page.locator(f"{_CLEAR_SEL} >> visible=true").first
+    if btn.count() == 0 and _expand_slip(page):
+        # összecsukott szelvényen maradt kiválasztás: a törlés gombja csak nyitva látszik
+        btn = page.locator(f"{_CLEAR_SEL} >> visible=true").first
     if btn.count() > 0:
         human_click(page, btn)
         page.wait_for_timeout(1000)
@@ -840,9 +881,7 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
         human_click(page, page.locator(f"[data-fbp-odd='{odd['id']}']").first)
 
         # 4. Szelvény: pontosan egy kiválasztás, tét beírása.
-        try:
-            page.wait_for_selector(f"{_STAKE_SEL} >> visible=true", timeout=12000)
-        except PWTimeout:
+        if not _wait_stake(page):
             log("  szelvény nem jelent meg")
             screenshot(page, f"vegas_szelveny_nincs_{attempt}")
             continue
@@ -1022,9 +1061,7 @@ def place_real_tip(page, tip, username: str, password: str,
         _close_popups(page)    # késve felugró reklám ne kapja el a kattintást
         human_click(page, page.locator(f"[data-fbp-odd='{oid}']").first)
 
-        try:
-            page.wait_for_selector(f"{_STAKE_SEL} >> visible=true", timeout=12000)
-        except PWTimeout:
+        if not _wait_stake(page):
             log("  szelvény nem jelent meg")
             screenshot(page, f"real_vegas_szelveny_nincs_{attempt}")
             continue
