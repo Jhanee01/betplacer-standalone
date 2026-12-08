@@ -171,6 +171,44 @@ class CoreFlowTest(unittest.TestCase):
         self.run_with(script)
         self.assertEqual(FakeEngine.calls, [("real", 3000, "4927951999")])
 
+    def test_late_tip_is_not_moved_to_the_next_day(self):
+        """2026-12-07: a kezdés percében érkezett tipp eseménye már nem volt kint; a gép a
+        "HH:MM"-et később másnapra tolta, és 24 órán át (141×) próbálkozott. Most a
+        kezdést az érkezéskor rögzíti: a 3 gyors próba után feladja."""
+        from datetime import datetime as real_dt, timedelta
+
+        class Clock(real_dt):
+            offset = timedelta(0)
+
+            @classmethod
+            def now(cls, tz=None):
+                return real_dt.now(tz) + cls.offset
+
+        def place_notfound(eng, tip, stake):          # minden próba 6 percet "eltelt"
+            FakeEngine.calls.append(("fifa", stake))
+            Clock.offset += timedelta(minutes=6)
+            return "notfound"
+
+        tip = fifa_tip()
+        tip.time = (real_dt.now() - timedelta(minutes=1)).strftime("%H:%M")
+        for p in (mock.patch.object(core, "datetime", Clock),
+                  mock.patch.object(core, "EVENT_RETRY_WAIT", 0.01),
+                  mock.patch.object(core, "LATE_RETRY_WAIT", 0.01),
+                  mock.patch.object(core.hibakoveto, "hiba", lambda *a, **k: None),
+                  mock.patch.object(FakeEngine, "place", place_notfound)):
+            p.start()
+            self.addCleanup(p.stop)
+
+        async def script(on_tip):
+            on_tip(tip)
+            return core.MAX_EVENT_RETRIES + 1
+
+        self.run_with(script)
+        self.assertEqual(len(FakeEngine.calls), core.MAX_EVENT_RETRIES + 1)
+        self.assertFalse(any("perc múlva kezdődik" in m for m in self.log))
+        self.assertTrue(any("[BET_FAIL]" in m for m in self.log))
+        self.assertEqual([r["outcome"] for r in ds.of_kind(ds.load_bets(None), "vegas")], ["failed"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,7 @@ import secrets
 from paths import APP_DIR
 
 # Klasszikus semver. Minden kiadás előtt EZT kell emelni (lásd make_release.bat).
-APP_VERSION = "5.2.1"
+APP_VERSION = "5.2.2"
 
 # Real Event (valódi foci/kézi/kosár tippek) — v5.1.0 óta ÉL, a Vegason: a Real Event
 # csatorna tippjeit a Vegas-motor rakja, saját téttel. A FIFA megrakását a Vegas fül,

@@ -486,6 +486,14 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
         # Szoros kezdésnél a várakozás nem csúsztathatja a megrakást a kezdés utánra:
         # legkésőbb TIGHT_KICKOFF_S-mal a kezdés előtt induljon.
         left = tip.seconds_to_kickoff() if real else _seconds_to_kickoff(tip.time)
+        # A kezdés időpontját a tipp ÉRKEZÉSEKOR rögzítjük. Később a "HH:MM"-et újra
+        # számolva a már elkezdődött meccs másnapra csúszna: 2026-12-07 a 20:22-kor
+        # érkezett 20:22-es tippet a gép 24 órán át (141×) próbálta megrakni.
+        kickoff_at = None if left is None else datetime.now().timestamp() + left
+
+        def _left_now():
+            return None if kickoff_at is None else kickoff_at - datetime.now().timestamp()
+
         if left is not None and delay > left - TIGHT_KICKOFF_S:
             delay = max(0.0, left - TIGHT_KICKOFF_S)
             log(f"{tag} Szoros kezdés ({left / 60:.1f} perc múlva) — rövidített várakozás", "info")
@@ -548,9 +556,8 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
                                             + max(0.0, tip.seconds_to_kickoff())
                                             + REAL_SETTLE_AFTER_MIN * 60)
                     else:
-                        account_sync.record_placed(tip, tip_stake, bet_ref,
-                                                   _seconds_to_kickoff(tip.time))
-                        left = _seconds_to_kickoff(tip.time)
+                        account_sync.record_placed(tip, tip_stake, bet_ref, _left_now())
+                        left = _left_now()
                         if left is not None:
                             after = SETTLE_AFTER_MIN.get(tip.minutes, 15) * 60
                             awaiting[bm].append(datetime.now().timestamp() + left + after)
@@ -594,7 +601,7 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
             event_retries += 1
             if event_retries > MAX_EVENT_RETRIES:
                 # Ha a meccs még messze van, ritkábban tovább próbáljuk (csendben)
-                left = _seconds_to_kickoff(tip.time)
+                left = _left_now()
                 if left is not None and left - LATE_RETRY_WAIT > LATE_RETRY_MIN_S:
                     log(f"  esemény nincs az oldalon ({event_retries - 1}x), a meccs "
                         f"{left / 60:.0f} perc múlva kezdődik — {LATE_RETRY_WAIT // 60} perc "
