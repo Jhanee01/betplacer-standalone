@@ -23,9 +23,9 @@ ENV = {
     "TELEGRAM_API_ID": "1234567",
     "TELEGRAM_API_HASH": "0123456789abcdef0123456789abcdef",
     "TELEGRAM_PHONE": "+36301234567",
-    "NOTIFY_BOT_TOKEN": "123456789:AAH4dxYzAAH4dxYzAAH4dxYzAAH4dxYzAAH",
+    "NOTIFY_BOT_TOKEN": "teszt-bot-token-nem-valodi",
     "NOTIFY_CHAT_ID": "987654321",
-    "RIM_REMOTE_TOKEN": "irQaOqFNvXuEMEden5LV1G-q",
+    "RIM_REMOTE_TOKEN": "teszt-remote-token-nem-valodi",
     "BET_STAKE": "500",          # nem titok — maradjon
     "TELEGRAM_STRATEGY_FILTER": "Team Running",   # nem titok — maradjon
 }
@@ -37,7 +37,7 @@ class TitokSzuresTest(unittest.TestCase):
         esemeny = {
             "message": "Bejelentkezés sikertelen: kovacs.peti / Titok-Jelszo-123",
             "breadcrumbs": {"values": [
-                {"message": "Remote: http://127.0.0.1:8766/?token=irQaOqFNvXuEMEden5LV1G-q"},
+                {"message": "Remote: http://127.0.0.1:8766/?token=teszt-remote-token-nem-valodi"},
                 {"message": "fill peti@example.hu MasikTitok99"},
                 {"message": "telefon +36301234567, api 1234567, hash "
                             "0123456789abcdef0123456789abcdef, chat 987654321"},
