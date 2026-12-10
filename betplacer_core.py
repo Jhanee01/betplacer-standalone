@@ -541,6 +541,7 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
                     await _notify_fail(tip, "kivétel a fogadás során")
                     return
             reason  = getattr(engine, "last_error", "")
+            detail  = getattr(engine, "last_error_detail", "")
             bet_ref = getattr(engine, "last_bet_ref", "")
 
             if result == "ok":
@@ -567,8 +568,11 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
 
             if result == "fail":
                 log(f"{tag} [BET_FAIL] {tip}" + (f" — {reason}" if reason else ""), "fail")
+                # a részlet (pl. mi állt a szelvényen) külön mezőben megy: az ok
+                # szerint csoportosít a GlitchTip, a meccsnevek ne bontsák szét
                 hibakoveto.hiba("Sikertelen fogadás", iroda=tip.bookmaker_label,
-                                ok=reason or "ismeretlen ok", tipp=tip)
+                                ok=reason or "ismeretlen ok", tipp=tip,
+                                **({"reszlet": detail} if detail else {}))
                 _foot("Fogadás sikertelen")
                 _status(key, tip, "fail")
                 ds.log_bet(tip, "failed", tip_stake, reason, cfg.dry_run)

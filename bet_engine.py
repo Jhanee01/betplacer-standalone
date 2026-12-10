@@ -228,26 +228,34 @@ def _dismiss_cookie(page):
             pass
 
 
-def _dismiss_popup(page):
-    """VB 2026 (és hasonló) promóciós popup bezárása.
+def _dismiss_popup(page, frame=None) -> bool:
+    """VB 2026 (és hasonló) promóciós popup bezárása. True, ha bezárt egyet.
 
     Nem-blokkoló: ha nincs popup, azonnal visszatér és a folyamat megy tovább.
-    Több bezáró-gombot is megpróbál (X gomb, 'Bezárom' gomb)."""
-    for sel in [
-        "button.ModalCloseButton",
-        "button.CloseFirstAccessButton",
-        "button:has-text('Bezárom')",
-        "div.CmsPopup button.ModalCloseButton",
-    ]:
-        try:
-            b = page.locator(sel).first
-            if b.count() > 0 and b.is_visible():
-                b.click(timeout=2000)
-                log(f"  promóciós popup bezárva ({sel})")
-                page.wait_for_timeout(500)
-                return
-        except Exception:
-            pass
+    Több bezáró-gombot is megpróbál (X gomb, 'Bezárom' gomb).
+
+    Nem csak belépéskor ugorhat fel: 2026-12-09-én Gabesz75-nél a meccslistán állt
+    egy „BEZÁROM” popup, a human_click (egér-koordináta) arra kattintott, az odds nem
+    került a szelvényre, és a szelvényen a 12:21-es fogadás nyugtája maradt — a
+    szelvény-őr ezt olvasta, így este 9-ig MINDEN TippmixPro tipp elbukott. Ezért a
+    listaoldalon és az odds-kattintás előtt is hívjuk (a lapon és a sport-iframe-ben)."""
+    for ctx in [c for c in (page, frame) if c is not None]:
+        for sel in [
+            "button.ModalCloseButton",
+            "button.CloseFirstAccessButton",
+            "button:has-text('Bezárom')",
+            "div.CmsPopup button.ModalCloseButton",
+        ]:
+            try:
+                b = ctx.locator(sel).first
+                if b.count() > 0 and b.is_visible():
+                    b.click(timeout=2000)
+                    log(f"  promóciós popup bezárva ({sel})")
+                    page.wait_for_timeout(500)
+                    return True
+            except Exception:
+                pass
+    return False
 
 
 def do_login_once(page, username: str, password: str):
@@ -357,6 +365,7 @@ def navigate_to_sports(page, username: str, password: str):
         ensure_logged_in(page, username, password)
         page.goto(SPORTS_LIST_URL, wait_until="domcontentloaded", timeout=PAGE_GOTO_TIMEOUT)
         page.wait_for_timeout(2000)
+    _dismiss_popup(page)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -917,7 +926,7 @@ def detect_bet_result(page, ctx) -> bool:
 # ══════════════════════════════════════════════════════════════════════════════
 
 def place_tip(page, tip: ParsedTip, username: str, password: str,
-              stake: int, dry_run: bool) -> str:
+              stake: int, dry_run: bool, out: dict | None = None) -> str:
     """
     Egy tipp megrakásának EGY teljes próbálkozása.
 
@@ -929,10 +938,19 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
       "line_changed" — a tipp gólvonala már nem elérhető (a vonal elmozdult) →
                        a tippet KIHAGYJUK, nem retry-oljuk.
 
+    `out`: "fail"-nél ide kerül az ok — "error": rövid, állandó szöveg (az értesítés és
+    a GlitchTip csoportosítása ebből megy), "detail": a részletek (pl. mi állt a
+    szelvényen). 2026-12-09-ig a TippmixPro-ág nem adott okot, minden BET_FAIL
+    „ismeretlen ok” lett, és a valódi ok csak a barát gépén lévő naplóban látszott.
+
     A session-kiesés / szelvény-hiba miatti gyors újrapróbálás itt belül marad
     (másodperces nagyságrend), de az 5 perces esemény-várakozás már a hívóé.
     """
+    out = out if out is not None else {}
     log(f"Tipp: {tip}")
+
+    def _ok(error: str, detail: str = "") -> None:
+        out["error"], out["detail"] = error, detail
 
     MAX_ATTEMPTS = 3
     attempt      = 0
@@ -949,25 +967,32 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
             navigate_to_sports(page, username, password)
         except Exception as e:
             log(f"  listaoldal betöltés sikertelen ({e}) — újrapróba")
+            _ok("a listaoldal nem töltött be", str(e))
             page.wait_for_timeout(2000)
             continue
 
         fr = find_sports_frame(page)
         if fr is None:
             log("  sports iframe nem töltött be!")
+            _ok("a sport-iframe nem töltött be")
             continue
 
         try:
             fr.wait_for_selector("span[class*='MatchListGroup__Tournament']", timeout=20000)
         except PWTimeout:
             log("  meccs lista timeout")
+            _ok("a meccslista nem töltött be")
             continue
 
         load_all_events(fr)
 
+        # A listán felugró popup elnyelné az odds-kattintást (2026-12-09, „BEZÁROM”).
+        _dismiss_popup(page, fr)
+
         # Üres szelvényről indulunk (régi/halott tételek + újrapróbáláskor a
         # már kijelölt odds sem kapcsolódik ki a második kattintással).
         if not clear_betslip(page, fr):
+            _ok("a szelvény nem üríthető ki", _slip_text([fr, page])[:500])
             continue
 
         clicked = click_odds_by_teams(page, fr, tip)
@@ -981,6 +1006,8 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
             return "line_changed"
 
         if not clicked:
+            _ok("az odds gomb nem található",
+                f"{tip.market} {tip.pick} {tip.line if tip.line is not None else ''}".strip())
             return "fail"
 
         screenshot(page, f"odds_utan_kiserlet{attempt}")
@@ -988,6 +1015,7 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
         if ctx is None:
             log("  szelveny nem jelent meg — session kiesett, ujra bejelentkezes...")
             screenshot(page, f"session_kiesett_kiserlet{attempt}")
+            _ok("a szelvény nem jelent meg (kiesett a belépés?)")
             ensure_logged_in(page, username, password)
             continue
 
@@ -995,6 +1023,7 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
         if n_items > 1:
             log(f"  a szelvényen {n_items} tétel van (csak 1 lehet) — nem rakjuk, újrapróba")
             screenshot(page, f"tobb_tetel_kiserlet{attempt}")
+            _ok("több tétel a szelvényen", f"{n_items} tétel")
             continue
 
         # Szelvény-őr: a tipp meccse került-e fel (rossz gombra kattintás ellen)
@@ -1002,6 +1031,12 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
         if elteres:
             log(f"  SZELVÉNY-ŐR: {elteres} — kiürítés, nem rakjuk meg")
             screenshot(page, f"szelveny_eltero_kiserlet{attempt}")
+            # rövid ok: „más meccs a szelvényen” / „más gólvonal a szelvényen” / ...
+            _ok("szelvény-őr: " + elteres.split(" (")[0].split(" — ")[0], elteres)
+            # Ha a kattintás után egy popup állt a lapon, az nyelte el (a szelvényen
+            # a régi tartalom maradt) — bezárjuk, a következő kísérlet már átmegy.
+            if _dismiss_popup(page, fr):
+                out["detail"] += " | a lapon popup volt (bezárva)"
             clear_betslip(page, fr)
             continue
 
@@ -1010,17 +1045,21 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
             fill_stake(page, ctx, stake)
             if not confirm_bet(page, ctx, dry_run=dry_run):
                 log("  megerosites sikertelen")
+                _ok("a megerősítés nem sikerült")
                 continue
             if dry_run:
                 return "ok"
             if detect_bet_result(page, ctx):
                 return "ok"
             log("  fogadas nem sikerult, ujraprobales...")
+            _ok("a fogadás nem ment át (a Fogadok után)")
         except Exception as e:
             log(f"  szelveny hiba: {e}")
             screenshot(page, f"szelveny_hiba_kiserlet{attempt}")
+            _ok(f"hiba a szelvényen ({type(e).__name__})", str(e))
 
     log(f"  3 kísérlet után sem sikerült: {tip}")
+    out["error"] = f"3 kísérlet után sem: {out.get('error') or 'ismeretlen ok'}"
     return "fail"
 
 
@@ -1162,6 +1201,7 @@ class BetEngine:
         self._context  = None
         self._page     = None
         self._placed   = 0    # eddigi megrakás-kísérletek (lap-újrahasznosításhoz)
+        self.last_error = self.last_error_detail = self.last_bet_ref = ""
 
     def start(self):
         self._pw      = sync_playwright().__enter__()
@@ -1229,23 +1269,29 @@ class BetEngine:
 
         `stake`: ha meg van adva, ezzel a téttel rak (stratégiánkénti tét);
         egyébként az induláskori alap tét (self._stake)."""
+        self.last_error = self.last_error_detail = self.last_bet_ref = ""
         if self._page is None:
+            self.last_error = "a böngésző nem fut"
             return "fail"
         bet_stake = self._stake if stake is None else int(stake)
+        out: dict = {}
         try:
             return place_tip(
                 self._page, tip,
                 self._username, self._password,
-                bet_stake, self._dry_run,
+                bet_stake, self._dry_run, out,
             )
         except Exception as exc:
             log(f"  kivétel: {exc}")
+            out["error"], out["detail"] = f"kivétel ({type(exc).__name__})", str(exc)
             try:
                 ensure_logged_in(self._page, self._username, self._password)
             except Exception:
                 pass
             return "fail"
         finally:
+            self.last_error = out.get("error", "")
+            self.last_error_detail = out.get("detail", "")
             # A következő tippig (ami órák múlva jöhet) ne maradjon nyitva az
             # élő listaoldal — parkolunk, néha pedig friss lapot nyitunk.
             self._placed += 1
@@ -1255,7 +1301,7 @@ class BetEngine:
 
     def place_real(self, tip, stake: int = None) -> str:
         """Real Event tipp. Visszatérés: 'ok' | 'fail' | 'skipped'."""
-        self.last_error = self.last_bet_ref = ""
+        self.last_error = self.last_error_detail = self.last_bet_ref = ""
         if self._page is None:
             return "fail"
         out: dict = {}
