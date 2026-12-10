@@ -925,6 +925,19 @@ def detect_bet_result(page, ctx) -> bool:
 # STEP 8 — Egy tipp teljes flow-ja  (eredeti logika, csapatnév alapú kereséssel)
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _frame_gone(exc: Exception) -> bool:
+    """A sport-iframe (vagy a tartalma) menet közben újratöltődött.
+
+    2026-12-10 18:24, Gabesz75: a meccslista feldolgozása közben kiesett a belépés, a
+    TippmixPro újratöltötte a sport-iframe-et, és a régi iframe-re mutató hivatkozás
+    „Locator.count: Frame was detached” kivételt dobott. Ez kiszaladt a 3 próbás
+    ciklusból, és a tipp az első próbánál elbukott, pedig a meccs csak 22 perc múlva
+    kezdődött. Ilyenkor új próba kell: a listaoldal újratöltése új iframe-et ad, és ha
+    a belépés is kiesett, azt a navigate_to_sports pótolja."""
+    msg = str(exc)
+    return "Frame was detached" in msg or "Execution context was destroyed" in msg
+
+
 def place_tip(page, tip: ParsedTip, username: str, password: str,
               stake: int, dry_run: bool, out: dict | None = None) -> str:
     """
@@ -971,73 +984,84 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
             page.wait_for_timeout(2000)
             continue
 
-        fr = find_sports_frame(page)
-        if fr is None:
-            log("  sports iframe nem töltött be!")
-            _ok("a sport-iframe nem töltött be")
-            continue
-
+        # Lista → odds-kattintás → szelvény-ellenőrzés. Itt még nincs megrakott
+        # fogadás, ezért egy újratöltődött iframe után nyugodtan jöhet új próba.
         try:
-            fr.wait_for_selector("span[class*='MatchListGroup__Tournament']", timeout=20000)
-        except PWTimeout:
-            log("  meccs lista timeout")
-            _ok("a meccslista nem töltött be")
-            continue
+            fr = find_sports_frame(page)
+            if fr is None:
+                log("  sports iframe nem töltött be!")
+                _ok("a sport-iframe nem töltött be")
+                continue
 
-        load_all_events(fr)
+            try:
+                fr.wait_for_selector("span[class*='MatchListGroup__Tournament']", timeout=20000)
+            except PWTimeout:
+                log("  meccs lista timeout")
+                _ok("a meccslista nem töltött be")
+                continue
 
-        # A listán felugró popup elnyelné az odds-kattintást (2026-12-09, „BEZÁROM”).
-        _dismiss_popup(page, fr)
+            load_all_events(fr)
 
-        # Üres szelvényről indulunk (régi/halott tételek + újrapróbáláskor a
-        # már kijelölt odds sem kapcsolódik ki a második kattintással).
-        if not clear_betslip(page, fr):
-            _ok("a szelvény nem üríthető ki", _slip_text([fr, page])[:500])
-            continue
+            # A listán felugró popup elnyelné az odds-kattintást (2026-12-09, „BEZÁROM”).
+            _dismiss_popup(page, fr)
 
-        clicked = click_odds_by_teams(page, fr, tip)
-        if clicked is None:
-            # Esemény nincs az oldalon — a hívó vár és újrapróbálja (csak ezt a tippet).
-            log("  esemény nincs az oldalon (notfound)")
-            return "notfound"
+            # Üres szelvényről indulunk (régi/halott tételek + újrapróbáláskor a
+            # már kijelölt odds sem kapcsolódik ki a második kattintással).
+            if not clear_betslip(page, fr):
+                _ok("a szelvény nem üríthető ki", _slip_text([fr, page])[:500])
+                continue
 
-        if clicked == "line_changed":
-            # A gólvonal elmozdult a tipp kiadása óta — SZÁNDÉKOSAN kihagyjuk.
-            return "line_changed"
+            clicked = click_odds_by_teams(page, fr, tip)
+            if clicked is None:
+                # Esemény nincs az oldalon — a hívó vár és újrapróbálja (csak ezt a tippet).
+                log("  esemény nincs az oldalon (notfound)")
+                return "notfound"
 
-        if not clicked:
-            _ok("az odds gomb nem található",
-                f"{tip.market} {tip.pick} {tip.line if tip.line is not None else ''}".strip())
-            return "fail"
+            if clicked == "line_changed":
+                # A gólvonal elmozdult a tipp kiadása óta — SZÁNDÉKOSAN kihagyjuk.
+                return "line_changed"
 
-        screenshot(page, f"odds_utan_kiserlet{attempt}")
-        ctx = wait_for_betslip(page, frame=fr, timeout_s=12)
-        if ctx is None:
-            log("  szelveny nem jelent meg — session kiesett, ujra bejelentkezes...")
-            screenshot(page, f"session_kiesett_kiserlet{attempt}")
-            _ok("a szelvény nem jelent meg (kiesett a belépés?)")
-            ensure_logged_in(page, username, password)
-            continue
+            if not clicked:
+                _ok("az odds gomb nem található",
+                    f"{tip.market} {tip.pick} {tip.line if tip.line is not None else ''}".strip())
+                return "fail"
 
-        n_items = _slip_item_count([fr, page])
-        if n_items > 1:
-            log(f"  a szelvényen {n_items} tétel van (csak 1 lehet) — nem rakjuk, újrapróba")
-            screenshot(page, f"tobb_tetel_kiserlet{attempt}")
-            _ok("több tétel a szelvényen", f"{n_items} tétel")
-            continue
+            screenshot(page, f"odds_utan_kiserlet{attempt}")
+            ctx = wait_for_betslip(page, frame=fr, timeout_s=12)
+            if ctx is None:
+                log("  szelveny nem jelent meg — session kiesett, ujra bejelentkezes...")
+                screenshot(page, f"session_kiesett_kiserlet{attempt}")
+                _ok("a szelvény nem jelent meg (kiesett a belépés?)")
+                ensure_logged_in(page, username, password)
+                continue
 
-        # Szelvény-őr: a tipp meccse került-e fel (rossz gombra kattintás ellen)
-        elteres = slip_mismatch([fr, page], tip)
-        if elteres:
-            log(f"  SZELVÉNY-ŐR: {elteres} — kiürítés, nem rakjuk meg")
-            screenshot(page, f"szelveny_eltero_kiserlet{attempt}")
-            # rövid ok: „más meccs a szelvényen” / „más gólvonal a szelvényen” / ...
-            _ok("szelvény-őr: " + elteres.split(" (")[0].split(" — ")[0], elteres)
-            # Ha a kattintás után egy popup állt a lapon, az nyelte el (a szelvényen
-            # a régi tartalom maradt) — bezárjuk, a következő kísérlet már átmegy.
-            if _dismiss_popup(page, fr):
-                out["detail"] += " | a lapon popup volt (bezárva)"
-            clear_betslip(page, fr)
+            n_items = _slip_item_count([fr, page])
+            if n_items > 1:
+                log(f"  a szelvényen {n_items} tétel van (csak 1 lehet) — nem rakjuk, újrapróba")
+                screenshot(page, f"tobb_tetel_kiserlet{attempt}")
+                _ok("több tétel a szelvényen", f"{n_items} tétel")
+                continue
+
+            # Szelvény-őr: a tipp meccse került-e fel (rossz gombra kattintás ellen)
+            elteres = slip_mismatch([fr, page], tip)
+            if elteres:
+                log(f"  SZELVÉNY-ŐR: {elteres} — kiürítés, nem rakjuk meg")
+                screenshot(page, f"szelveny_eltero_kiserlet{attempt}")
+                # rövid ok: „más meccs a szelvényen” / „más gólvonal a szelvényen” / ...
+                _ok("szelvény-őr: " + elteres.split(" (")[0].split(" — ")[0], elteres)
+                # Ha a kattintás után egy popup állt a lapon, az nyelte el (a szelvényen
+                # a régi tartalom maradt) — bezárjuk, a következő kísérlet már átmegy.
+                if _dismiss_popup(page, fr):
+                    out["detail"] += " | a lapon popup volt (bezárva)"
+                clear_betslip(page, fr)
+                continue
+        except Exception as e:
+            if not _frame_gone(e):
+                raise
+            log(f"  a sport-iframe menet közben újratöltődött ({e}) — újrapróba")
+            screenshot(page, f"iframe_ujratoltve_kiserlet{attempt}")
+            _ok("a sport-iframe menet közben újratöltődött", str(e))
+            page.wait_for_timeout(2000)
             continue
 
         try:

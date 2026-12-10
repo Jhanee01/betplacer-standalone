@@ -131,6 +131,46 @@ class TmxHibaOkTest(unittest.TestCase):
         self.assertEqual(eredmeny, "ok")
         self.assertNotIn("error", out)
 
+    def test_ujratoltott_iframe_utan_uj_proba(self):
+        # 2026-12-10 18:24, Gabesz75: a lista feldolgozása közben a sport-iframe
+        # újratöltődött → „Locator.count: Frame was detached”. Ez eddig kiszaladt a
+        # ciklusból (BET_FAIL az első próbánál); most új próba jön, és az megy.
+        hivasok = []
+
+        def kattintas(p, f, t):
+            hivasok.append(1)
+            if len(hivasok) == 1:
+                raise Exception("Locator.count: Frame was detached")
+            return True
+
+        eredmeny, out = self._futtat(
+            lambda: "Több, mint 5,5 1,79 Argentina (kanufriev) - Colombia (Shinobu)",
+            mock.patch.object(bet_engine, "click_odds_by_teams", kattintas),
+            mock.patch.object(bet_engine, "ensure_real_tab", lambda c: None),
+            mock.patch.object(bet_engine, "fill_stake", lambda p, c, s: None),
+            mock.patch.object(bet_engine, "confirm_bet", lambda p, c, dry_run: True))
+        self.assertEqual(eredmeny, "ok")
+        self.assertEqual(len(hivasok), 2)
+
+    def test_tartosan_leszakadt_iframe_oka(self):
+        def kattintas(p, f, t):
+            raise Exception("Locator.count: Frame was detached")
+
+        eredmeny, out = self._futtat(lambda: "", mock.patch.object(
+            bet_engine, "click_odds_by_teams", kattintas))
+        self.assertEqual(eredmeny, "fail")
+        self.assertEqual(out["error"],
+                         "3 kísérlet után sem: a sport-iframe menet közben újratöltődött")
+        self.assertIn("Frame was detached", out["detail"])
+
+    def test_mas_kivetel_tovabbra_is_kiszalad(self):
+        def kattintas(p, f, t):
+            raise ValueError("valami más")
+
+        with self.assertRaises(ValueError):
+            self._futtat(lambda: "", mock.patch.object(
+                bet_engine, "click_odds_by_teams", kattintas))
+
     def test_popup_bezarasa_a_lapon(self):
         oldal = _Oldal(popup=True)
         self.assertTrue(bet_engine._dismiss_popup(oldal))
