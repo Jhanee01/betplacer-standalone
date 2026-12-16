@@ -38,7 +38,9 @@ from betplacer_core import (BOOKMAKER_ENV, SOURCE_ENV, REAL_ENV, bookmaker_enabl
                             bookmaker_channel, source_bookmaker)
 from tip_parser import BOOKMAKER_LABEL, SOURCE_LABEL
 from config import REAL_EVENT_ENABLED
+import hibakoveto
 import stake_store
+import titoktar
 
 ASSETS = APP_DIR / "assets"
 
@@ -227,6 +229,7 @@ class NotifyBotDialog(QDialog):
         tok_lbl.setStyleSheet(f"color:{C_FG}; font-size:13px;")
         root.addWidget(tok_lbl)
         self._token_entry = QLineEdit(os.getenv("NOTIFY_BOT_TOKEN", ""))
+        self._token_entry.setEchoMode(QLineEdit.Password)   # képernyőképen se látszódjon
         self._token_entry.setPlaceholderText("A @BotFather-től kapott token")
         root.addWidget(self._token_entry)
 
@@ -318,13 +321,6 @@ class NotifyBotDialog(QDialog):
         self.accept()
 
 
-def _env_quote(value: str) -> str:
-    """.env-biztos idézés (single-quote = teljesen literális a python-dotenv-ben)."""
-    if "'" not in value:
-        return f"'{value}'"
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
 # Irodasor feliratai: kikapcsolt irodánál elhalványulnak.
 _ROW_LBL_QSS = (f"QLabel{{color:{C_FG}; font-size:14px;}}"
                 "QLabel:disabled{color:#5a5a5a;}")
@@ -354,7 +350,7 @@ class AccountDialog(QDialog):
         title.setStyleSheet(f"color:{C_FG}; font-size:16px; font-weight:600;")
         root.addWidget(title)
         desc = QLabel("A BetPlacer ezzel a fiókkal lép be és rak fogadást ennél az "
-                      "irodánál. Az adatok csak ezen a gépen, a .env fájlban tárolódnak.")
+                      "irodánál. Az adatok csak ezen a gépen tárolódnak, titkosítva.")
         desc.setStyleSheet(f"color:{C_FG}; font-size:12px;")
         desc.setWordWrap(True)
         root.addWidget(desc)
@@ -390,7 +386,7 @@ class AccountDialog(QDialog):
             return
         for key, val in ((self._e["user"], user), (self._e["pw"], pw)):
             os.environ[key] = val
-            self._persist_env(key, _env_quote(val))   # különleges karakter a jelszóban
+            self._persist_env(key, val)
         self._log(f"{BOOKMAKER_LABEL[self._bm]} fiók mentve.", "ok")
         self.accept()
 
@@ -570,6 +566,8 @@ class BetPlacerWindow(QMainWindow):
         self._update_btn = self._view.update_btn
 
         self._install_stdout_redirect()
+        for uzenet, tipus in titoktar.uzenetek:
+            self._log(uzenet, tipus)
         self._log("BetPlacer kész. Kattints az Indítás gombra.", "muted")
         QTimer.singleShot(4000, lambda: self._check_updates(silent=True))
         self._start_remote_server()
@@ -608,8 +606,9 @@ class BetPlacerWindow(QMainWindow):
 
     def _append_console(self, s: str):
         """A nyers kimenet (pl. a böngésző-motor lépései) a napi szövegfájlba:
-        naplo/konzol_ÉÉÉÉ-HH-NN.txt — hibakereséshez."""
+        naplo/konzol_ÉÉÉÉ-HH-NN.txt — hibakereséshez. Jelszó, token nem kerül bele."""
         try:
+            s = hibakoveto.rejt(s)
             d = APP_DIR / "naplo"
             d.mkdir(exist_ok=True)
             with open(d / f"konzol_{datetime.now():%Y-%m-%d}.txt", "a", encoding="utf-8") as f:
@@ -673,20 +672,8 @@ class BetPlacerWindow(QMainWindow):
     def _persist_env(self, key: str, value: str):
         """Egy kulcs frissítése a .env-ben (a többi sor érintetlen marad)."""
         try:
-            path = APP_DIR / ".env"
-            if not path.exists():
-                return
-            lines = path.read_text(encoding="utf-8").splitlines()
-            out, found = [], False
-            for ln in lines:
-                if ln.startswith(f"{key}="):
-                    out.append(f"{key}={value}")
-                    found = True
-                else:
-                    out.append(ln)
-            if not found:
-                out.append(f"{key}={value}")
-            path.write_text("\n".join(out) + "\n", encoding="utf-8")
+            if titoktar.ENV_PATH.exists():
+                titoktar.env_ment(key, value)      # titkos kulcs: titkosítva
         except Exception as e:
             self._log(f"{key} mentése a .env-be sikertelen: {e}", "warn")
 
@@ -761,7 +748,8 @@ class BetPlacerWindow(QMainWindow):
 
             def _serve():
                 try:
-                    run_server(host, port, self.remote_server, token)
+                    run_server(host, port, self.remote_server, token,
+                               lan=config.remote_lan())
                 except (OSError, SystemExit) as e:
                     self._log(f"Remote: a webszerver nem indult el "
                               f"(port {port} foglalt?): {e}", "warn")

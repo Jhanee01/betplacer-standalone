@@ -15,7 +15,9 @@ Szálkezelés: a naplósorok a GUI-szálról érkeznek; a WebSocketek az uvicorn
 event loopján futnak. A híd a kettő közt: loop.call_soon_threadsafe(...).
 """
 import asyncio
+import ipaddress
 import json
+import secrets
 import sys
 from collections import deque
 from contextlib import asynccontextmanager
@@ -35,6 +37,42 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _INDEX_HTML = _STATIC_DIR / "index.html"
 
 _MAX_LINES = 1000
+
+# A Tailscale címtartományai (IPv4 és IPv6).
+_TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"),
+              ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+
+
+def engedett_cim(cim: str) -> bool:
+    """Erről a gépről vagy a Tailscale-hálózatból jön-e a kérés?"""
+    try:
+        ip = ipaddress.ip_address((cim or "").split("%")[0])
+    except ValueError:
+        return False
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return ip.is_loopback or any(ip in halo for halo in _TAILSCALE)
+
+
+class CsakSajatHalozat:
+    """A helyi hálózatról (közös Wi-Fi) érkező kérések elutasítása. A forgalom ott
+    titkosítatlan HTTP lenne, a tokent bárki lehallgathatná; a Tailscale titkosít.
+    (A port azért marad minden interfészen nyitva, mert a Tailscale a BetPlacer után
+    is elindulhat — a címére akkor még nem lehetne kötni.)"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            kliens = scope.get("client")
+            if not engedett_cim(kliens[0] if kliens else ""):
+                if scope["type"] == "websocket":
+                    await send({"type": "websocket.close", "code": 1008})
+                else:
+                    await send({"type": "http.response.start", "status": 403, "headers": []})
+                    await send({"type": "http.response.body", "body": b""})
+                return
+        await self.app(scope, receive, send)
 
 
 class RemoteServer(QObject):
@@ -97,11 +135,13 @@ class RemoteServer(QObject):
         self.restart_requested.emit()
 
 
-def create_app(remote_server: RemoteServer | None = None, token: str = "") -> FastAPI:
+def create_app(remote_server: RemoteServer | None = None, token: str = "",
+               lan: bool = False) -> FastAPI:
     """Felépíti a Remote FastAPI alkalmazást.
 
     A / (statikus váz) token nélkül is betölt (hogy a „Hozzáférés megtagadva"
     képernyő megjelenhessen), de az /api/* és a /ws/logs csak helyes token mellett.
+    `lan`: a helyi hálózatról is elérhető (alapból csak a gépről és Tailscale-ről).
     """
 
     @asynccontextmanager
@@ -112,13 +152,18 @@ def create_app(remote_server: RemoteServer | None = None, token: str = "") -> Fa
 
     app = FastAPI(title="BetPlacer Remote", docs_url=None, redoc_url=None,
                   lifespan=lifespan)
+    if not lan:
+        app.add_middleware(CsakSajatHalozat)
+
+    def jo_token(t: str) -> bool:
+        return bool(token) and secrets.compare_digest(t.encode(), token.encode())
 
     async def require_token(t: str = Query(default="", alias="token")):
-        if not token or t != token:
+        if not jo_token(t):
             raise HTTPException(status_code=401, detail="Hozzáférés megtagadva")
 
     async def require_ws_token(websocket: WebSocket, t: str = Query(default="", alias="token")):
-        if not token or t != token:
+        if not jo_token(t):
             raise WebSocketException(code=1008, reason="Hozzáférés megtagadva")
 
     @app.get("/")
@@ -158,7 +203,7 @@ def create_app(remote_server: RemoteServer | None = None, token: str = "") -> Fa
 
 
 def run_server(host: str, port: int, remote_server: RemoteServer | None = None,
-               token: str = "") -> None:
+               token: str = "", lan: bool = False) -> None:
     """Elindítja a webszervert (blokkoló — háttérszálon kell futtatni)."""
     import os as _os
     import uvicorn
@@ -170,7 +215,7 @@ def run_server(host: str, port: int, remote_server: RemoteServer | None = None,
     if sys.stderr is None:
         sys.stderr = open(_os.devnull, "w", encoding="utf-8")
 
-    app = create_app(remote_server, token)
+    app = create_app(remote_server, token, lan)
     # log_config=None: ne nyúljon az uvicorn a globális naplózáshoz. A GUI
     # átirányított stdout-ja (vagy a /dev/null) miatt a beépített formázó-beállítás
     # elhasalhat ("Unable to configure formatter 'default'"); nekünk amúgy sincs

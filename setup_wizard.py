@@ -17,10 +17,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QFrame, QCheckBox, QMessageBox,
 )
 
-from paths import APP_DIR
+import titoktar
+from titoktar import ENV_PATH, env_sor
 from gui import (
     apply_app_theme, _make_logo_label, ASSETS,
-    BTN_OUTLINE, C_FG, C_ACCENT, C_MUTED, C_GREEN, C_RED, _env_quote,
+    BTN_OUTLINE, C_FG, C_ACCENT, C_MUTED, C_GREEN, C_RED,
 )
 
 # ── Üzemeltető tölti ki ───────────────────────────────────────────────────────
@@ -28,8 +29,6 @@ TELEGRAM_API_ID   = 38650083
 TELEGRAM_API_HASH = "3fb9fa8f5e758ee0f36849c6b68cb832"
 TELEGRAM_CHANNEL  = -1003404037430   # csatorna/csoport ID — minden tipp megrakásra kerül
 # ─────────────────────────────────────────────────────────────────────────────
-
-ENV_PATH = APP_DIR / ".env"
 
 # Másodlagos (Vissza) gomb: halvány keret; link-gomb: keret nélküli szöveg.
 BTN_SECONDARY = ("QPushButton{background:transparent;color:#8d8d9f;"
@@ -263,8 +262,9 @@ class SetupWizard(QDialog):
                 self._tg_client = client
                 self._invoke.emit(lambda: self._show(2))
             except Exception as e:
+                hiba = f"Hiba: {e}"      # az `e` a lambda futásakor már nem létezik
                 self._invoke.emit(
-                    lambda: self._set_status(self._phone_status, f"Hiba: {e}", C_RED))
+                    lambda: self._set_status(self._phone_status, hiba, C_RED))
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -477,27 +477,28 @@ class SetupWizard(QDialog):
         # A varázsló csak a SAJÁT kulcsait írja; a többi meglévő sor (Vegas-fiók és
         # -csatorna, irodakapcsolók, remote token…) megmarad az újrafuttatáskor.
         new_env = (
-            f"TIPPMIXPRO_USER={_env_quote(self._tp_user)}\n"
-            f"TIPPMIXPRO_PASS={_env_quote(self._tp_pass)}\n"
+            f"{env_sor('TIPPMIXPRO_USER', self._tp_user)}\n"
+            f"{env_sor('TIPPMIXPRO_PASS', self._tp_pass)}\n"
             f"BET_STAKE={stake}\n"
             f"BET_DRY_RUN={'1' if self._dry_cb.isChecked() else '0'}\n"
             f"TELEGRAM_API_ID={TELEGRAM_API_ID}\n"
             f"TELEGRAM_API_HASH={TELEGRAM_API_HASH}\n"
-            f"TELEGRAM_PHONE={_env_quote(self._phone)}\n"
+            f"{env_sor('TELEGRAM_PHONE', self._phone)}\n"
             f"TELEGRAM_CHANNEL={TELEGRAM_CHANNEL}\n"
             f"TELEGRAM_STRATEGY_FILTER=\n"
             f"NOTIFY_ON_FAIL=1\n"
-            f"NOTIFY_BOT_TOKEN={_env_quote(self._notify_token)}\n"
-            f"NOTIFY_CHAT_ID={_env_quote(self._notify_chat_id)}\n"
+            f"{env_sor('NOTIFY_BOT_TOKEN', self._notify_token)}\n"
+            f"{env_sor('NOTIFY_CHAT_ID', self._notify_chat_id)}\n"
         )
         own = {ln.split("=", 1)[0] for ln in new_env.splitlines()}
         kept = []
         if ENV_PATH.exists():
-            for ln in ENV_PATH.read_text(encoding="utf-8").splitlines():
+            # ami ezen a gépen nem fejthető vissza (átmásolt mappa), az nem marad meg
+            own |= set(titoktar.env_olvas()[1])
+            for ln in ENV_PATH.read_text(encoding="utf-8-sig").splitlines():
                 if ln.strip() and ln.split("=", 1)[0].strip() not in own:
                     kept.append(ln)
-        ENV_PATH.write_text(new_env + "".join(f"{ln}\n" for ln in kept),
-                            encoding="utf-8")
+        titoktar.csere(ENV_PATH, new_env + "".join(f"{ln}\n" for ln in kept))
         self._saved = True
         QMessageBox.information(self, "Kész!",
                                "Beállítások elmentve.\nA BetPlacer most elindul.")

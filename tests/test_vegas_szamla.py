@@ -6,6 +6,10 @@ oldal saját kérése megy ki, csak a törzse íródik át. A teszt azt nézi, h
 - a kimenő kérés törzse a lezárt státuszokat, az időablakot és a lapszámot kéri,
 - a lapozás a válasz `isLastPage` jelzéséig megy,
 - ha az átírás nem történt meg, hiba lesz (az eredeti válasz a nyitott fogadásoké).
+
+2026-12-11: az üres listát valójában a túl nagy lapméret (50) és a 17 elemű státuszlista
+okozta — az API ilyenkor HTTP 200-at és üres listát ad. A hamis „szerver” itt ugyanígy
+viselkedik, így a teszt elbukik, ha a kérés megint nagyobb lapot kér az oldal sajátjánál.
 """
 import json
 import sys
@@ -19,7 +23,9 @@ sys.path.insert(0, str(ROOT))
 
 import account_sync                                        # noqa: E402
 
-EREDETI_TORZS = json.dumps({"culture": "hu-HU", "statuses": [0], "pageNumber": 1})
+EREDETI_TORZS = json.dumps({"culture": "hu-HU", "statuses": [0], "pageNumber": 1,
+                            "pageSize": 10})
+LEZART_FUL = {1, 8, 21, 2, 4, 18}                          # az oldal „Lezárt” füle
 URL = "https://sb2betgateway-altenar2.biahosted.com/api/widget/widgetExpandedBetHistory"
 
 
@@ -59,8 +65,11 @@ class _Page:
             self._handler(_Route(self))
         else:
             self.kuldott.append(json.loads(EREDETI_TORZS))
-        lap = self.kuldott[-1].get("pageNumber", 1)
+        k = self.kuldott[-1]
+        lap = k.get("pageNumber", 1)
         db = self.lapok.get(lap, 0)
+        if self._handler and (k["pageSize"] > 10 or not set(k["statuses"]) <= LEZART_FUL):
+            db = 0                                # a valódi API: 200 + üres lista
         bets = [{"id": f"{lap}-{i}"} for i in range(db)]
         szoveg = json.dumps({"bets": bets, "isLastPage": lap >= max(self.lapok)})
         self._valasz = SimpleNamespace(status=200, text=lambda: szoveg)
@@ -76,13 +85,13 @@ class VegasSzamlaTest(unittest.TestCase):
         account_sync._vegas_row = self._row
 
     def test_a_kimeno_keres_a_lezart_fogadasokat_keri_lapozva(self):
-        page = _Page({1: 50, 2: 7})
+        page = _Page({1: 10, 2: 10, 3: 7})
         sorok = account_sync._fetch_vegas(None, page, "2026-12-05")
-        self.assertEqual(len(sorok), 57)
-        self.assertEqual([k["pageNumber"] for k in page.kuldott], [1, 2])
+        self.assertEqual(len(sorok), 27)
+        self.assertEqual([k["pageNumber"] for k in page.kuldott], [1, 2, 3])
         for k in page.kuldott:
             self.assertEqual(k["statuses"], account_sync._VEGAS_SETTLED)
-            self.assertEqual(k["pageSize"], 50)
+            self.assertEqual(k["pageSize"], 10)              # az oldal saját lapmérete
             self.assertEqual(k["culture"], "hu-HU")          # az oldal saját mezői megmaradnak
             self.assertTrue(k["dateFrom"].startswith("2026-12-04T22:00:00"))
 

@@ -43,7 +43,10 @@ flowchart LR
 - **Push alerts on failure** through a bot you create yourself. Telegram doesn't push your own
   Saved Messages to your phone, but it does push messages from a bot.
 - **Remote control from your phone:** a mobile web page with a live log and a Restart button,
-  served over a private Tailscale network and protected by a generated token. No open ports.
+  served over a private Tailscale network and protected by a generated token. Requests from
+  the local network are rejected, even with a valid token.
+- **Encrypted credentials.** Passwords, tokens, and login sessions are encrypted on disk with
+  Windows DPAPI.
 - **Stays awake.** While it runs, the app keeps Windows from sleeping
   (`SetThreadExecutionState`). The display can still turn off.
 - **Self-updating** from GitHub Releases. The Update button downloads the new version and swaps
@@ -78,6 +81,7 @@ Optional `.env` settings for remote control:
 RIM_REMOTE_PORT=8765       # preferred port (moves to the next free one if taken)
 RIM_REMOTE_ENABLED=false   # turn remote control off
 RIM_REMOTE_TOKEN=...       # access token (generated on first run)
+RIM_REMOTE_LAN=1           # also accept the local network (plain HTTP, not recommended)
 ```
 
 ## Project layout
@@ -95,6 +99,7 @@ account_sync.py         daily reconciliation report
 stake_store.py          amount per strategy and site
 dashboard_state.py      state shared between the core and the UI
 notifier.py             alert bot
+titoktar.py             encrypts credentials and sessions on disk (DPAPI)
 remote/                 FastAPI server + mobile page
 updater.py              GitHub Releases self-updater
 ```
@@ -105,5 +110,15 @@ Python · Playwright · Telethon · PySide6 · FastAPI/uvicorn · Tailscale · G
 
 ## Security
 
-`.env` and `telegram_session.session` hold personal credentials. They are created locally, are
-git-ignored, and should never be shared.
+Credentials in `.env`, the Telegram session (`telegram_session.dat`), and the saved Vegas session
+are encrypted with Windows DPAPI. The key belongs to the signed-in Windows user, so a copied
+folder or backup is unreadable on another machine or account. Older plaintext files are converted
+on the first start. After moving to a new machine, the setup wizard asks for the details again.
+
+Screenshots, console logs, and the Vegas Chrome profile are not encrypted. Their folders are
+limited to the current Windows user, administrators, and the system.
+
+DPAPI does not protect against software running under your own Windows account. Malware there can
+read whatever the app can read.
+
+All of these files are git-ignored, and release packages contain only files tracked in git.

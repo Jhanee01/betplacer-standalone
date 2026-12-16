@@ -24,18 +24,14 @@ import os
 import platform
 import re
 
-from paths import APP_DIR
-
-ENV_PATH = APP_DIR / ".env"
+import titoktar
+from titoktar import ENV_PATH
 
 # A GlitchTip „BetPlacer” projektjének címe. Ezzel csak hibát lehet beküldeni,
 # olvasni nem — ezért lehet a nyilvános repóban.
 DSN = "https://95ddddda736144c5938d08e27eac5b78@hibak.46-202-152-124.sslip.io/1"
 
 REJTVE = "[rejtve]"
-
-# A .env kulcsai, amelyek értéke titok vagy személyes adat.
-_TITOK_KULCSRESZEK = ("USER", "PASS", "TOKEN", "HASH", "PHONE", "API_ID", "CHAT_ID", "SECRET")
 
 # Telegram-bot kulcs (pl. egy URL-ben: api.telegram.org/bot123456:AAH.../sendMessage).
 _BOT_TOKEN_MINTA = re.compile(r"\d{6,}:[A-Za-z0-9_-]{30,}")
@@ -64,8 +60,7 @@ def _env_ertekek() -> dict:
         return {}
     if _env_cache[0] != mtime:
         try:
-            from dotenv import dotenv_values
-            _env_cache = (mtime, {k: v or "" for k, v in dotenv_values(ENV_PATH).items()})
+            _env_cache = (mtime, titoktar.env_olvas(ENV_PATH)[0])   # visszafejtve!
         except Exception:
             return _env_cache[1]
     return _env_cache[1]
@@ -77,7 +72,7 @@ def titkok(env=None) -> list:
     env = _env_ertekek() if env is None else env
     talalt = {
         v.strip() for k, v in env.items()
-        if v and any(r in k.upper() for r in _TITOK_KULCSRESZEK)
+        if v and any(r in k.upper() for r in titoktar.TITOK_KULCSRESZEK)
         and len(v.strip()) >= _MIN_TITOK_HOSSZ
     }
     return sorted(talalt, key=len, reverse=True)

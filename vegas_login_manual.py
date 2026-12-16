@@ -22,11 +22,9 @@ from pathlib import Path
 
 from paths import APP_DIR
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv(APP_DIR / ".env")
-except ImportError:
-    pass
+import titoktar
+
+titoktar.env_betolt()
 
 from playwright.sync_api import sync_playwright
 
@@ -180,19 +178,21 @@ def main() -> int:
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     login_id = _wait_new_tab(before)             # amint megjelenik (nem fix várakozás)
     _vegas_windows(show=True, only=login_id)     # csak a belépő-ablakot hozzuk elő
-    if pw:
-        subprocess.run("clip", input=pw.encode("utf-16-le"), check=False)
+    # (a vágólap-előzményekbe, Win+V, és a felhőbe nem kerül be)
+    vagolapon = bool(pw) and titoktar.jelszo_vagolapra(pw)
     _say("Megnyílt a Chrome a vegas.hu-val. Lépj be kézzel:")
     if user:
         _say(f"  e-mail: {user}")
-    if pw:
+    if vagolapon:
         _say("  jelszó: a vágólapon van (Ctrl+V)")
+    elif pw:
+        _say("  jelszó: a vágólapra másolás nem sikerült, írd be kézzel")
     _say("  pipáld be az ellenőrzést, nyomd meg a Bejelentkezés gombot,")
     _say("  majd kattints a „Kész, beléptem” gombra.")
 
     ok = _wait_for_signal(proc)
-    if pw:
-        subprocess.run("clip", input=b"", check=False)      # vágólap ürítése
+    if vagolapon:
+        titoktar.jelszo_vagolaprol(pw)
     if not ok:
         _say("Vegas: a belépés nem történt meg (bezárt ablak vagy lejárt idő) — "
              "a session nem változott.")
@@ -226,12 +226,10 @@ def main() -> int:
             items = page.evaluate("() => Object.entries(localStorage)"
                                   ".map(([name, value]) => ({name, value}))")
             origin = page.evaluate("() => location.origin")
-            state = json.loads(ve.VEGAS_SESSION_JSON.read_text(encoding="utf-8"))
+            state = json.loads(titoktar.fajl_olvas(ve.VEGAS_SESSION_JSON))
             state["origins"] = [o for o in state.get("origins", []) if o.get("origin") != origin]
             state["origins"].append({"origin": origin, "localStorage": items})
-            tmp = ve.VEGAS_SESSION_JSON.with_suffix(".tmp")
-            tmp.write_text(json.dumps(state), encoding="utf-8")
-            os.replace(tmp, ve.VEGAS_SESSION_JSON)
+            titoktar.fajl_ir(ve.VEGAS_SESSION_JSON, json.dumps(state).encode("utf-8"))
         except Exception as e:
             _say(f"  localStorage mentése sikertelen: {e}")
         # A Chrome NYITVA marad: a Vegas-motor ugyanebben vezérli a fület.

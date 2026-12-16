@@ -135,6 +135,37 @@ küldened, hogy kiderüljön, mi történt.
 
 ---
 
+## Biztonság: hol vannak az adataid?
+
+A belépési adataid csak a saját gépeden vannak, titkosítva. A titkosítást a Windows
+végzi, a kulcs a Windows-fiókodhoz kötődik. Külön jelszót nem kell megjegyezned.
+
+| Mi | Hol | Hogyan |
+|----|-----|--------|
+| Tippmixpro és Vegas belépés, telefonszám, bot- és remote-token | `.env` | titkosítva (`dpapi:` kezdetű értékek) |
+| Telegram-munkamenet | `telegram_session.dat` | titkosítva |
+| Vegas-munkamenet | `vegas_session.json`, `vegas_session_storage.json` | titkosítva |
+| Képernyőképek, konzolnapló, a Vegas Chrome-profilja | `logs/`, `naplo/`, `vegas_chrome_profile/` | nem titkosított, de a gép többi (nem rendszergazda) felhasználója nem nyithatja meg |
+
+Ha valaki lemásolja a mappát vagy egy biztonsági mentést, a titkosított részekkel nem
+tud mit kezdeni. Régebbi verzióról frissítve az első indítás mindent átalakít, neked
+nincs dolgod.
+
+**Amitől ez nem véd:** ha valaki a te bejelentkezett Windows-fiókodban futtat programot
+(vírus, vagy őrizetlenül hagyott, nyitott gép), az hozzáfér ahhoz, amihez a BetPlacer is.
+Zárold a gépet, ha otthagyod (Win+L), és legyen jelszó a Windows-fiókodon.
+
+**Új gép vagy Windows-újratelepítés:** a titkosított adatok ott nem olvashatók. A program
+ezt észreveszi, és elindítja a beállítási varázslót. A Vegas-fiókot a Beállításokban kell
+újra megadni.
+
+**Ha azt gyanítod, hogy valaki hozzáfért a gépedhez:**
+1. Telegram: Beállítások, Eszközök, majd léptesd ki az ismeretlen munkameneteket.
+2. Cseréld le a Tippmixpro és a Vegas jelszavadat, majd írd be az újat a Beállításokban.
+3. A @BotFather-nél a `/revoke` paranccsal kérj új bot-tokent.
+
+---
+
 ## Alvó mód
 
 Amíg a BetPlacer fut (Indítás után), a program **megakadályozza, hogy a gép
@@ -210,6 +241,8 @@ megjelenik (helyi cím + token).
 ### Mit kell telepíteni?
 - **Csak a Tailscale-t** kell telepíteni — se portnyitás, se router-beállítás, se
   külön szerver nem kell. A BetPlacer maga viszi a web-szervert.
+- A felület csak erről a gépről és a Tailscale-hálózatodból érhető el. A helyi Wi-Fi-ről
+  érkező kéréseket a program elutasítja, akkor is, ha jó a token.
 - A Tailscale ingyenes magáncélra: <https://tailscale.com/download>
 
 ### Beüzemelés (egyszer, ~5 perc)
@@ -237,7 +270,8 @@ dashboard már fut, a standalone **automatikusan a következő szabad portra lé
 ügyelj rá, hogy a telefonon a **naplóban látott portot** nyisd meg, ne fixen a 8765-öt.
 
 ### A token
-- A program első indításkor generál egyet, és a `.env` `RIM_REMOTE_TOKEN=` sorába írja.
+- A program első indításkor generál egyet, és a `.env` `RIM_REMOTE_TOKEN=` sorába írja (titkosítva).
+- Új tokent úgy kérhetsz, hogy kitörlöd ezt a sort, és újraindítod a programot.
 - A teljes belépési címet (token-nel) mindig a **Napló** fülön látod indításkor.
 - A token nélkül a kapcsolat elutasításra kerül (ez a biztonsági kapu).
 
@@ -246,6 +280,7 @@ dashboard már fut, a standalone **automatikusan a következő szabad portra lé
 RIM_REMOTE_PORT=8765       ← kívánt port (ha foglalt, automatikusan a következő szabad)
 RIM_REMOTE_ENABLED=false   ← a remote teljes kikapcsolása
 RIM_REMOTE_TOKEN=...        ← a belépési token (a program generálja, kézzel is megadható)
+RIM_REMOTE_LAN=1           ← a helyi hálózatról is elérhető (nem ajánlott: ott titkosítatlan)
 ```
 
 ---
@@ -280,6 +315,8 @@ Telegram-csatorna
 | Playwright hiba | Futtasd újra: `python -m playwright install chromium` |
 | GUI nem nyílik meg | Futtasd: `python main.py --no-gui` |
 | Nem jön bot-értesítés | Nyomtál Start-ot a botnál? Állítsd be újra: `python main.py --setup` |
+| `A mentett belépési adatok ezen a gépen … nem olvashatók` | Másik gépre vagy Windows-fiókba került a mappa. Add meg újra az adatokat a varázslóban. |
+| `A Telegram munkamenet ezen a gépen … nem olvasható` | Futtasd: `python main.py --setup` |
 | `Érvénytelen token` | Másold be újra a @BotFather-től kapott teljes tokent |
 | `Vegas: kézi belépés kell (Cloudflare-ellenőrzés)` | A Vegas fülön kattints a **Vegas belépés** gombra. Megnyílik a Chrome, ott lépj be (a jelszó a vágólapon van), pipáld be az ellenőrzést, majd kattints a **Kész, beléptem** gombra. A program elmenti a belépést, és onnan azzal fogad. Ha a Vegas indításkor kimaradt, állítsd le és indítsd újra a figyelést. Ehhez telepített Google Chrome kell. |
 
@@ -296,6 +333,7 @@ standalone_betplacer/
 ├── tip_parser.py        ← üzenet értelmező
 ├── notifier.py          ← értesítő bot (sikertelen fogadás → push)
 ├── hibakoveto.py        ← hibajelentés a fejlesztőnek (GlitchTip), titkok nélkül
+├── titoktar.py          ← a belépési adatok és munkamenetek titkosítása
 ├── remote/              ← távoli vezérlő (mobil web: élő log + újraindítás)
 │   ├── server.py        ← FastAPI + uvicorn webszerver (háttérszálon)
 │   └── static/index.html← mobil felület
@@ -303,11 +341,11 @@ standalone_betplacer/
 ├── requirements.txt     ← Python csomagok listája
 ├── install.bat          ← telepítő (egyszer kell futtatni)
 ├── run.bat              ← napi indítás
-├── .env                 ← beállítások (automatikusan jön létre)
-├── telegram_session.session  ← Telegram munkamenet (automatikusan)
+├── .env                 ← beállítások, a titkok titkosítva (automatikusan jön létre)
+├── telegram_session.dat ← Telegram munkamenet, titkosítva (automatikusan)
 └── logs/                ← képernyőmentések hibakereséshez
 ```
 
 ---
 
-*A `telegram_session.session` és `.env` fájlokat ne add ki senkinek — ezek személyes belépési adatokat tartalmaznak.*
+*A `.env` és a `telegram_session.dat` fájlt titkosítva se add ki senkinek, és képernyőképen se küldd el a Napló `?token=` sorát.*

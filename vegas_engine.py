@@ -33,8 +33,9 @@ from bet_engine import (
 )
 from tip_parser import ParsedTip
 from paths import APP_DIR
+import titoktar
 
-# A Vegas bejelentkezett sessionje (sütik + localStorage) — gépenként, a frissítés
+# A Vegas bejelentkezett sessionje (sütik + localStorage), titkosítva — gépenként, a frissítés
 # nem írja felül, nem kerül a repóba (.gitignore, make_release kizárja).
 VEGAS_SESSION_JSON = APP_DIR / "vegas_session.json"
 
@@ -520,9 +521,7 @@ def save_session_storage(page) -> int:
         items = page.evaluate("() => Object.entries(sessionStorage)")
         if not items:
             return 0                  # üres fülről ne írjuk felül a jót
-        tmp = VEGAS_SS_JSON.with_suffix(".tmp")
-        tmp.write_text(json.dumps(items), encoding="utf-8")
-        os.replace(tmp, VEGAS_SS_JSON)
+        titoktar.fajl_ir(VEGAS_SS_JSON, json.dumps(items).encode("utf-8"))
         return len(items)
     except Exception as e:
         log(f"  Vegas sessionStorage mentése sikertelen: {e}")
@@ -531,7 +530,7 @@ def save_session_storage(page) -> int:
 
 def _load_ss() -> list:
     try:
-        items = json.loads(VEGAS_SS_JSON.read_text(encoding="utf-8"))
+        items = json.loads(titoktar.fajl_olvas(VEGAS_SS_JSON))
         return items if isinstance(items, list) else []
     except (OSError, ValueError):
         return []
@@ -555,9 +554,8 @@ def save_session(page) -> None:
     """A context sütijei + localStorage-a a sessionfájlba (atomi csere)."""
     try:
         save_session_storage(page)       # előbb: a session-fájl mtime-ja a jel
-        tmp = VEGAS_SESSION_JSON.with_suffix(".tmp")
-        page.context.storage_state(path=str(tmp))
-        os.replace(tmp, VEGAS_SESSION_JSON)
+        state = page.context.storage_state()
+        titoktar.fajl_ir(VEGAS_SESSION_JSON, json.dumps(state).encode("utf-8"))
         _SESSION_APPLIED[0] = session_mtime()
     except Exception as e:
         log(f"  Vegas session mentése sikertelen: {e}")
@@ -570,7 +568,7 @@ def _apply_session_file(page) -> bool:
     if not mtime or mtime <= _SESSION_APPLIED[0]:
         return False
     try:
-        state = json.loads(VEGAS_SESSION_JSON.read_text(encoding="utf-8"))
+        state = json.loads(titoktar.fajl_olvas(VEGAS_SESSION_JSON))
         page.context.add_cookies(state.get("cookies", []))
         origin = page.evaluate("() => location.origin")
         for o in state.get("origins", []):
@@ -1224,7 +1222,10 @@ class VegasEngine:
         extra = {}
         if session_mtime():
             # a mentett (akár kézi belépésből származó) session → nem kell belépni
-            extra["storage_state"] = str(VEGAS_SESSION_JSON)
+            try:
+                extra["storage_state"] = json.loads(titoktar.fajl_olvas(VEGAS_SESSION_JSON))
+            except (OSError, ValueError) as e:
+                log(f"  Vegas sessionfájl nem olvasható ({e}) — session nélkül indul")
             _SESSION_APPLIED[0] = session_mtime()
         try:
             context = self._browser.new_context(viewport=VIEWPORT, locale="hu-HU",

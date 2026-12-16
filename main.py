@@ -30,8 +30,8 @@ for _k in [k for k in os.environ if k.startswith("_PYI_") or k == "_MEIPASS2"]:
 
 
 def _load_env():
-    from dotenv import load_dotenv
-    load_dotenv(ENV_PATH)
+    import titoktar
+    titoktar.env_betolt()          # a titkos értékek visszafejtve
 
 
 def _parse_args():
@@ -79,8 +79,18 @@ def main():
     _ensure_supported_python()
     args = _parse_args()
 
-    if not ENV_PATH.exists() or args.setup:
-        reason = "Nincs .env konfiguráció" if not ENV_PATH.exists() else "--setup flag"
+    # Ami a lemezen még titkosítatlan (régi verzióból vagy kézzel beírva), azt titkosítjuk.
+    import titoktar
+    titoktar.vedelem_inditaskor()
+    for uzenet, _ in titoktar.uzenetek:
+        _log(uzenet)
+
+    # pl. másik gépre másolt mappa: a varázsló újra bekéri az adatokat
+    olvashatatlan = titoktar.env_olvas()[1] if ENV_PATH.exists() else []
+    if not ENV_PATH.exists() or args.setup or olvashatatlan:
+        reason = ("Nincs .env konfiguráció" if not ENV_PATH.exists() else
+                  "--setup flag" if args.setup else
+                  "A mentett belépési adatok ezen a gépen / Windows-fiókkal nem olvashatók")
         _log(f"{reason} — setup wizard indul...")
         try:
             from setup_wizard import run_wizard

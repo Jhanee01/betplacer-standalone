@@ -5,19 +5,20 @@ Listens for new tip messages and triggers bet placement.
 
 import asyncio
 import os
+import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
 
 from telethon import TelegramClient, events
+from telethon.sessions import SQLiteSession
 from telethon.tl.types import PeerChannel
 from telethon.utils import get_peer_id
 
 from tip_parser import parse_tip, ParsedTip, BOOKMAKER_LABEL, SOURCE_LABEL
 from real_tip import parse_real_tip
-from paths import APP_DIR
-
-SESSION_FILE = str(APP_DIR / "telegram_session")
+import titoktar
+from titoktar import TitokHiba
 
 # Milyen gyakran írjon „életjelet" (még figyelek…), ha közben nincs esemény.
 # Sűrű (1 perc), hogy — a FIFA Tipster beépített betplacerhez hasonlóan —
@@ -27,6 +28,56 @@ HEARTBEAT_SEC = 60
 
 def _log(msg: str):
     print(f"[tg]  {datetime.now().strftime('%H:%M:%S')} {msg}", flush=True)
+
+
+class TitkositottSession(SQLiteSession):
+    """A Telethon saját munkamenete, de a memóriában él, és a lemezre csak titkosítva
+    kerül. Aki ezt a munkamenetet megszerzi, az a teljes Telegram-fiókhoz hozzáfér."""
+
+    def __init__(self, fajl: Path | None = None, uj: bool = False):
+        """`uj`: a nem olvasható (más gépről másolt) fájl helyett üres munkamenet —
+        csak a varázsló kéri, ahol úgyis új belépés jön."""
+        self._fajl = fajl
+        self._mentett = b""
+        if fajl is not None and fajl.exists():
+            try:
+                self._mentett = titoktar.fajl_olvas(fajl)
+            except TitokHiba:
+                if not uj:
+                    raise
+        super().__init__(None)
+
+    def _cursor(self):
+        if self._conn is None:
+            self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+            if self._mentett:
+                self._conn.deserialize(self._mentett)
+        return self._conn.cursor()
+
+    def save(self):
+        super().save()
+        if self._fajl is None:              # a Telethon belső másolata (clone)
+            return
+        adat = self._conn.serialize()
+        if adat == self._mentett:
+            return
+        try:
+            titoktar.fajl_ir(self._fajl, adat)
+            self._mentett = adat
+        except (OSError, TitokHiba) as e:
+            _log(f"A Telegram-munkamenet mentése nem sikerült: {e}")
+
+    def close(self):
+        self.save()
+
+
+def _session(uj: bool = False):
+    """A kliens munkamenete: titkosított, vagy — ha a gépen ez nem megy (régi Python,
+    sikertelen átalakítás) — a régi, titkosítatlan fájl."""
+    if not titoktar.TG_TITKOSITHATO or (titoktar.TG_NYILT.exists()
+                                        and not titoktar.TG_TITKOS.exists()):
+        return str(titoktar.TG_NYILT)
+    return TitkositottSession(titoktar.TG_TITKOS, uj=uj)
 
 
 async def start_watcher(
@@ -67,7 +118,13 @@ async def start_watcher(
             except Exception:
                 pass
 
-    client = TelegramClient(SESSION_FILE, api_id, api_hash)
+    try:
+        session = _session()
+    except TitokHiba:
+        emit("A Telegram munkamenet ezen a gépen / Windows-fiókkal nem olvasható.", "error")
+        emit("Futtasd újra a beállítási varázslót: python main.py --setup", "muted")
+        return
+    client = TelegramClient(session, api_id, api_hash)
     # FONTOS: connect() + ellenőrzés a client.start(phone=...) HELYETT.
     # A start() lejárt session esetén interaktív input()-ra várna a konzolon,
     # ami GUI módban (konzol nélkül) csendes lefagyást okoz.
@@ -206,7 +263,7 @@ async def start_watcher(
 
 async def send_code_request(api_id: int, api_hash: str, phone: str) -> TelegramClient:
     """First step of auth: send verification code. Returns the client."""
-    client = TelegramClient(SESSION_FILE, api_id, api_hash)
+    client = TelegramClient(_session(uj=True), api_id, api_hash)
     await client.connect()
     if not await client.is_user_authorized():
         await client.send_code_request(phone)

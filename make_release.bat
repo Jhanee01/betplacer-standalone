@@ -21,17 +21,28 @@ if "%VER%"=="" (
 echo Verzio: v%VER%
 echo.
 
-rem -- update.zip osszerakasa (csak a top-level forrasfajlok) -------------------
+rem -- Csak a gitben kovetett fajlok kerulnek a csomagba --------------------------
+rem  A repo es a kiadas NYILVANOS. Korabban minden fajl bement, amit nem zartunk ki
+rem  nev szerint - egy elfelejtett kizaras egy jelszot vagy munkamenetet is
+rem  kiadhatott volna. Uj forrasfajlt ezert elobb 'git add'-olni kell.
+set "UJ="
+for /f "delims=" %%f in ('git ls-files --others --exclude-standard') do (
+    echo   NINCS A GITBEN: %%f
+    set "UJ=1"
+)
+if defined UJ (
+    echo.
+    echo HIBA: a fenti fajlok nincsenek a gitben, kimaradnanak a kiadasbol.
+    echo 'git add' ^(ha a program resze^) vagy .gitignore ^(ha nem^), majd ujra.
+    pause
+    exit /b 1
+)
+
 echo Csomag keszitese (update.zip)...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$st='_release_staging';" ^
   "if(Test-Path $st){Remove-Item -Recurse -Force $st};" ^
-  "New-Item -ItemType Directory $st | Out-Null;" ^
-  "$excludeNames=@('.env','update.zip','strategy_stakes.json','hidden_strategies.json','placed_bets.jsonl','sync_report_state.json','betplacer_status.json','betplacer_bets.jsonl','betplacer_account_settled.json','bet_stakes.json','vegas_bet_mode.json','vegas_session.json','vegas_session.tmp','vegas_session_storage.json','vegas_session_storage.tmp','vegas_login_done.flag');" ^
-  "$excludeExt=@('.pyc','.session','.spec');" ^
-  "Get-ChildItem -File | Where-Object { $excludeNames -notcontains $_.Name -and $excludeExt -notcontains $_.Extension } | Copy-Item -Destination $st;" ^
-  "if(Test-Path 'assets'){Copy-Item -Recurse -Force 'assets' (Join-Path $st 'assets')};" ^
-  "if(Test-Path 'remote'){Copy-Item -Recurse -Force 'remote' (Join-Path $st 'remote'); Get-ChildItem -Path (Join-Path $st 'remote') -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force};" ^
+  "git ls-files | Where-Object { $_ -notmatch '^(tests|docs)/' } | ForEach-Object { $cel=Join-Path $st $_; New-Item -ItemType Directory -Force (Split-Path $cel) | Out-Null; Copy-Item -LiteralPath $_ -Destination $cel };" ^
   "if(Test-Path 'update.zip'){Remove-Item -Force 'update.zip'};" ^
   "Compress-Archive -Path ($st+'\*') -DestinationPath 'update.zip' -Force;" ^
   "Remove-Item -Recurse -Force $st"

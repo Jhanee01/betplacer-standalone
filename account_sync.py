@@ -162,8 +162,12 @@ def mark_sent(day: str):
 
 _TMX_NAPLO_URL = "https://www.tippmixpro.hu/hu/fogadas/i/naplo/settled/1"
 _VEGAS_MYBETS_URL = "https://vegas.hu/sports?page=betHistory"   # 2026-11-05 óta (új Vegas-oldal)
-# Altenar: a NEM nyitott fogadás-státuszok (1 = nyert, 2 = vesztes, 8 = visszatérített)
-_VEGAS_SETTLED = [1, 2, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 18, 19, 21]
+# Altenar: az oldal saját „Lezárt” füle ezt a státuszlistát küldi (1 = nyert, 2 = vesztes,
+# 8 = visszatérített). 2026-12-11 (élő próba a dashboard BetPlacerrel): az előzmény-API
+# 2026-12-01 óta HTTP 200-at és ÜRES listát ad, ha a lapméret nagyobb az oldal sajátjánál
+# (10), vagy ha a státuszlista a korábbi 17 elemű. Ez okozta, hogy a számla-szinkron
+# semmit nem látott a Vegas-számláról; a hitelesítéssel nem volt baj.
+_VEGAS_SETTLED = [1, 8, 21, 2, 4, 18]
 
 
 def _capture(context, page, url: str, needle: str) -> dict:
@@ -265,8 +269,10 @@ def _fetch_vegas(context, page, since: str) -> list:
     bets, seen = [], set()
     for page_no in range(1, 41):
         def _body(orig: str, page_no=page_no) -> str:
-            return json.dumps(dict(json.loads(orig or "{}"), dateFrom=date_from,
-                                   dateTo=date_to, pageNumber=page_no, pageSize=50,
+            o = json.loads(orig or "{}")
+            # a lapméret az oldalé marad (10) — nagyobbra az API üres listát ad
+            return json.dumps(dict(o, dateFrom=date_from, dateTo=date_to, pageNumber=page_no,
+                                   pageSize=o.get("pageSize") or 10,
                                    statuses=_VEGAS_SETTLED))
 
         status, text, rewritten = _vegas_history_page(page, _body)
