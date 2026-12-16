@@ -83,7 +83,8 @@ def _keepalive(tab) -> None:
 
 
 def read_info(engine, bm: str, timeout_s: int = 40) -> dict:
-    """{'account', 'balance', 'open_count', 'open_stake'} — ami nem jött meg, kimarad."""
+    """{'account', 'balance', 'open_count', 'open_stake'} — ami nem jött meg, kimarad.
+    Vegasnál 'logged_out': True, ha az oldal szerint a fiók ki van léptetve."""
     page0 = engine._page
     context = page0.context
     got: dict = {}
@@ -103,6 +104,7 @@ def read_info(engine, bm: str, timeout_s: int = 40) -> dict:
     same_tab = bm == "vegas" and getattr(engine, "real", False)
     tab = page0 if same_tab else context.new_page()
     tab.on("response", on_response)
+    kint = False
     try:
         tab.goto(_PAGES[bm], wait_until="domcontentloaded", timeout=60000)
         for _ in range(timeout_s * 2):
@@ -110,6 +112,9 @@ def read_info(engine, bm: str, timeout_s: int = 40) -> dict:
                 break
             tab.wait_for_timeout(500)
         if bm == "vegas":
+            if "name" not in got:
+                from vegas_engine import kileptetve
+                kint = kileptetve(tab)
             _keepalive(tab)
     finally:
         if same_tab:
@@ -123,6 +128,8 @@ def read_info(engine, bm: str, timeout_s: int = 40) -> dict:
             except Exception:
                 pass
 
+    if kint:
+        return {"logged_out": True}
     out: dict = {}
     name, bal, opn = got.get("name"), got.get("balance"), got.get("open")
     if isinstance(name, dict):

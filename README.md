@@ -53,7 +53,8 @@ flowchart LR
   it in, keeping user data.
 - **Manual Vegas sign-in when a human check is required.** If the site asks for a Cloudflare check,
   the app doesn't try to pass it. The Vegas sign-in button opens regular Chrome, you sign in
-  yourself, and the app keeps that session for later runs.
+  yourself, and the app keeps that session for later runs. If Vegas logs you out between tips,
+  the app tries to sign back in and messages you on Telegram within minutes when it needs you.
 - **Dry-run mode** (`--dry-run`) runs the whole pipeline without submitting anything.
 
 ## Quick start

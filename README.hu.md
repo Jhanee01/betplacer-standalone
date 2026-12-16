@@ -124,7 +124,9 @@ eljut a fejlesztőhöz (egy saját GlitchTip-szerverre), így nem kell képerny�
 küldened, hogy kiderüljön, mi történt.
 
 - **Mi megy el:** a hiba oka, a tipp (meccs, piac, odds), az előtte lévő lépések a
-  naplóból, a program verziója, a gép neve és a Windows-felhasználó neve.
+  naplóból, a program verziója, a gép neve és a Windows-felhasználó neve. Ha a
+  Vegason nem jelenik meg a szelvény, a lapon álló felugró ablak és a szelvény
+  szövegének eleje is.
 - **Mi NEM megy el:** a Tippmixpro / Vegas felhasználóneved és jelszavad, a
   telefonszámod, a Telegram- és bot-kulcsaid. A program ezeket küldés előtt
   kitakarja („[rejtve]”), akkor is, ha egy hibaüzenet szövegében szerepelnének.
@@ -318,7 +320,8 @@ Telegram-csatorna
 | `A mentett belépési adatok ezen a gépen … nem olvashatók` | Másik gépre vagy Windows-fiókba került a mappa. Add meg újra az adatokat a varázslóban. |
 | `A Telegram munkamenet ezen a gépen … nem olvasható` | Futtasd: `python main.py --setup` |
 | `Érvénytelen token` | Másold be újra a @BotFather-től kapott teljes tokent |
-| `Vegas: kézi belépés kell (Cloudflare-ellenőrzés)` | A Vegas fülön kattints a **Vegas belépés** gombra. Megnyílik a Chrome, ott lépj be (a jelszó a vágólapon van), pipáld be az ellenőrzést, majd kattints a **Kész, beléptem** gombra. A program elmenti a belépést, és onnan azzal fogad. Ha a Vegas indításkor kimaradt, állítsd le és indítsd újra a figyelést. Ehhez telepített Google Chrome kell. |
+| `Az oldalon nem látszik a belépés` | A program magától megpróbál visszalépni. Ha ehhez ember kell, néhány percen belül szól Telegramon (ha van értesítő bot), nem csak a következő tippnél. |
+| `Vegas: kézi belépés kell (Cloudflare-ellenőrzés)` | Amíg nem lépsz be, minden Vegas-tipp kimarad. A Vegas fülön kattints a **Vegas belépés** gombra. Megnyílik a Chrome, ott lépj be (a jelszó a vágólapon van), pipáld be az ellenőrzést, majd kattints a **Kész, beléptem** gombra. A program elmenti a belépést, és onnan azzal fogad. Ha a Vegas indításkor kimaradt, állítsd le és indítsd újra a figyelést. Ehhez telepített Google Chrome kell. |
 
 ---
 

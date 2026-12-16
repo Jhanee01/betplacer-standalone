@@ -44,6 +44,7 @@ LATE_RETRY_MIN_S  = 180
 # kezdés + 15 (8 perces) / + 20 (12 perces) perc után, utána SETTLE_RETRY_S-enként,
 # legfeljebb SETTLE_GIVE_UP_S-ig.
 INFO_REFRESH_S    = 300
+VEGAS_RELOGIN_GAP_S = 900    # kiléptetés után legfeljebb ennyi mp-enként lépünk vissza magunktól
 SETTLE_AFTER_MIN  = {"8min": 15, "12min": 20}
 REAL_SETTLE_AFTER_MIN = 130   # Real Event: valódi meccs, ennyivel a kezdés után érdemes először nézni
 SETTLE_RETRY_S    = 300
@@ -360,7 +361,8 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
 
     # Irodánként saját motor, saját háttérszálon (a sync Playwright szálhoz kötött).
     # Egy iroda sikertelen belépése nem állítja le a másikat.
-    from vegas_engine import VegasEngine
+    import vegas_engine
+    from vegas_engine import VegasEngine, VegasManualLoginNeeded
     engine_cls = {"tippmixpro": BetEngine, "vegas": VegasEngine}
     engines:   dict = {}
     executors: dict = {}
@@ -435,6 +437,33 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
     awaiting: dict = {bm: [] for bm in engines}     # iroda → [esedékesség (epoch)]
     next_info: dict = {bm: 0.0 for bm in engines}
     last_settle: dict = {bm: 0.0 for bm in engines}
+    # Vegas-kiléptetés: „kint” = kézi belépésre vár (már szóltunk róla)
+    vegas_ki = {"kint": False, "proba": 0.0}
+
+    async def _vegas_kileptetve():
+        """A Vegas két tipp között kiléptetett: azonnal visszalépünk, és ha nem megy, a
+        felhasználó rögtön megtudja. 2026-12-16-ig ez csak a következő tippnél derült ki:
+        egy barátnál egy éjszaka alatt 11 Vegas-tipp maradt ki így.
+
+        Egy kiléptetésre egy próba: a belépő-űrlapot nem nyitogatjuk 5 percenként."""
+        now = datetime.now().timestamp()
+        if vegas_ki["kint"] or now - vegas_ki["proba"] < VEGAS_RELOGIN_GAP_S:
+            return
+        vegas_ki["proba"] = now
+        log("[Vegas] Az oldalon nem látszik a belépés — visszalépés...", "warn")
+        try:
+            await loop.run_in_executor(executors["vegas"], engines["vegas"].visszalep)
+        except Exception as e:
+            vegas_ki["kint"] = True
+            log(f"[Vegas] A Vegas kiléptetett, és nem sikerült visszalépni ({e}) — addig a "
+                "Vegas-tippek kimaradnak.", "error")
+            # a kézi belépés kéréséről a motor maga értesít (ensure_logged_in)
+            if not isinstance(e, VegasManualLoginNeeded) and notify_on_fail and notify_bot_ready:
+                await _send_notify("⚠️ Vegas: a program ki lett léptetve, és nem tudott "
+                                   "visszalépni. Addig a Vegas-tippek kimaradnak. Nézd meg a "
+                                   f"BetPlacert, vagy lépj be a Vegas belépés gombbal.\nOk: {e}")
+            return
+        log("[Vegas] Belépve.", "ok")
 
     async def _refresh_info(bm: str):
         if not await _ensure_engine(bm):
@@ -446,7 +475,16 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
         except Exception as e:
             log(f"[{BOOKMAKER_LABEL[bm]}] fiókadatok nem olvashatók: {str(e)[:120]}", "muted")
             return
+        if info.get("logged_out"):
+            await _vegas_kileptetve()
+            next_info[bm] = datetime.now().timestamp() + INFO_REFRESH_S
+            return
         if info:
+            if bm == "vegas" and "account" in info:
+                vegas_engine.belepve_lattuk()
+                if vegas_ki["kint"]:
+                    vegas_ki["kint"] = False
+                    log("[Vegas] Újra belépve — a Vegas-tippek megrakása folytatódik.", "ok")
             ds.set_office(bm, **info)
             if bm == "vegas":
                 # a frissülő sütik mentése → újraindítás után sem kell újra belépni

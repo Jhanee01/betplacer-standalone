@@ -189,6 +189,15 @@ def lookup(event_id: str) -> dict | None:
 # Session
 # ══════════════════════════════════════════════════════════════════════════════
 
+def kileptetve(page) -> bool:
+    """Biztos jel, hogy a Vegas kiléptetett: látszik a fejléc „Bejelentkezés” gombja.
+    Nem az is_logged_in ellentéte: egy félig betöltött oldalon mindkettő hamis."""
+    try:
+        return page.locator("[data-qid='nav-login-btn'] >> visible=true").count() > 0
+    except Exception:
+        return False
+
+
 def is_logged_in(page) -> bool:
     """Belépve a fejlécben a felhasználó-menü ([data-qid=navigation-user]) látszik.
 
@@ -394,6 +403,12 @@ MANUAL_LOGIN_MSG = ("Vegas: kézi belépés kell (Cloudflare-ellenőrzés) — "
                     "kattints a „Vegas belépés” gombra")
 _MANUAL_NOTIFIED = [0.0]
 _SESSION_APPLIED = [0.0]   # a contextbe utoljára betöltött sessionfájl mtime-ja
+
+
+def belepve_lattuk() -> None:
+    """A fiók belépve látszott: a következő kiléptetésről megint azonnal szóljunk (ne
+    várja ki az óránkénti korlátot)."""
+    _MANUAL_NOTIFIED[0] = 0.0
 
 
 def session_mtime() -> float:
@@ -681,7 +696,8 @@ def ensure_logged_in(page, username: str, password: str, max_retries: int = 3):
             if time.time() - _MANUAL_NOTIFIED[0] > 3600:
                 _MANUAL_NOTIFIED[0] = time.time()
                 _notify("⚠️ Vegas: a belépéshez emberi ellenőrzés (Cloudflare) kell, a "
-                        "BetPlacer nem tud belépni. Lépj be kézzel: BetPlacer → Vegas belépés. "
+                        "BetPlacer nem tud belépni. Addig a Vegas-tippek kimaradnak. "
+                        "Lépj be kézzel: BetPlacer → Vegas belépés. "
                         "Utána a program magától folytatja.")
             raise
         except Exception as e:
@@ -747,6 +763,30 @@ def _wait_stake(page, timeout_ms: int = 12000) -> bool:
     return page.locator(f"{_STAKE_SEL} >> visible=true").count() > 0
 
 
+def _szelveny_diagnozis(page, odd_id) -> str:
+    """Mi látszik az oldalon, ha az odds-gomb megnyomása után nincs szelvény. A
+    hibajelentésbe kerül: 2026-12-15-én 7 tipp bukott el így a barátok gépén, és a
+    jelentésből nem derült ki, miért."""
+    def probal(fn):
+        try:
+            return fn()
+        except Exception as e:
+            return f"? ({type(e).__name__})"
+
+    ablakok = "[role='dialog'] >> visible=true"
+    return " | ".join(f"{nev}: {probal(fn)}" for nev, fn in (
+        ("ablak", lambda: page.evaluate("() => innerWidth + 'x' + innerHeight")),
+        ("jelvény", lambda: page.locator(f"{_SLIP_BADGE_SEL} >> visible=true").count()),
+        ("rejtett tét-mező", lambda: page.locator(_STAKE_SEL).count()),
+        ("belépve", lambda: is_logged_in(page)),
+        ("odds-gomb", lambda: page.locator(f"[data-fbp-odd='{odd_id}']").first
+            .get_attribute("class", timeout=1000)),
+        ("felugró ablak", lambda: " / ".join(
+            " ".join(t.split())[:100] for t in page.locator(ablakok).all_inner_texts()[:3]) or "nincs"),
+        ("szelvény", lambda: " ".join(_slip_text(page).split())[:200] or "üres"),
+    ))
+
+
 def _clear_slip(page):
     """Üres szelvénnyel indulunk — egy korábbi (pl. félbemaradt) kiválasztás ne
     kerüljön kötésbe az új tippel."""
@@ -794,11 +834,18 @@ def _detect_result(page, before: str) -> tuple[bool | None, str]:
 
 
 def place_tip(page, tip: ParsedTip, username: str, password: str,
-              stake: int, dry_run: bool, out: dict) -> str:
+              stake: int, dry_run: bool, out: dict, uj_ful=None) -> str:
     """Egy Vegas-tipp megrakása. Visszatérés: 'ok' | 'fail' | 'notfound' |
-    'line_changed' (mint a Tippmixpro-motornál). `out`-ba: 'error' (ok szövege),
-    'bet_ref' (szelvény ID)."""
+    'line_changed' (mint a Tippmixpro-motornál). `out`-ba: 'error' (rövid, állandó
+    szöveg: az értesítés és a GlitchTip csoportosítása ebből megy), 'detail'
+    (részletek), 'bet_ref' (szelvény ID).
+
+    `uj_ful`: friss fület ad a régi helyett; a hiányzó szelvény utáni próba ezen megy."""
     log(f"Vegas tipp: {tip}")
+
+    def _ok(error: str, detail: str = "") -> None:
+        out["error"], out["detail"] = error, detail
+
     pick = tip.pick.upper()
     if tip.market != "OU" or pick not in _ODD_TYPE or tip.line is None:
         out["error"] = f"Vegas: csak gól alatt/felett támogatott ({tip.market} {tip.pick})"
@@ -811,7 +858,9 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
     # "notfound" — a hívó később újrapróbálja (2026-10-10: a 6 órával előre kiadott
     # 22:58-as tipp gombja még nem volt a liga-oldalon, később elsőre ment).
     last = "fail"
-    for attempt in range(1, 4):
+    attempt, visszalepett = 0, False
+    while attempt < 3:
+        attempt += 1
         if attempt > 1:
             log(f"  {attempt}. kísérlet...")
 
@@ -820,6 +869,7 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
             info = lookup(tip.event_id)
         except Exception as e:
             log(f"  Vegas API hiba: {e}")
+            _ok("a Vegas kínálata nem kérdezhető le", str(e))
             time.sleep(_rand_ms(2000, 4000))
             continue
         if info is None:
@@ -836,6 +886,7 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
         odd = info.get(pick)
         if not odd or odd.get("oddStatus"):
             log("  a piac most felfüggesztve — újrapróbálás")
+            _ok("a piac fel van függesztve")
             page.wait_for_timeout(random.randint(8000, 15000))
             continue
 
@@ -853,14 +904,19 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
         except Exception as e:
             log(f"  navigáció hiba: {e}")
             screenshot(page, f"vegas_nav_hiba_{attempt}")
+            _ok("a meccs oldala nem töltött be", str(e))
             last = "fail"
             continue
         page.wait_for_timeout(random.randint(1500, 3000))
         _dismiss_cookie(page)
         if not is_logged_in(page):
             log("  Vegas session kiesett — újra bejelentkezés...")
+            _ok("a Vegas megrakás közben kiléptetett")
             ensure_logged_in(page, username, password)
             last = "fail"
+            if not visszalepett:         # a visszalépés ne vegyen el egyet a három próbából
+                visszalepett = True
+                attempt -= 1
             continue
 
         # 3. Tiszta szelvény, majd az odds-gomb (odd-ID alapján).
@@ -870,7 +926,7 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
         if not found:
             log(f"  odds-gomb nem található az oldalon (odd {odd['id']})")
             screenshot(page, f"vegas_odds_nem_talalt_{attempt}")
-            out["error"] = "az odds-gomb nem található a Vegas liga-oldalán"
+            _ok("az odds-gomb nem található a Vegas liga-oldalán")
             last = "notfound"
             continue
         last = "fail"
@@ -882,10 +938,16 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
         if not _wait_stake(page):
             log("  szelvény nem jelent meg")
             screenshot(page, f"vegas_szelveny_nincs_{attempt}")
+            _ok("a szelvény nem jelent meg az odds-gomb megnyomása után",
+                _szelveny_diagnozis(page, odd["id"]))
+            log(f"  {out['detail']}")
+            if uj_ful and attempt < 3:
+                page = uj_ful()
             continue
         n_sel = page.locator(f"{_STAKE_SEL} >> visible=true").count()
         if n_sel != 1:
             log(f"  a szelvényen {n_sel} kiválasztás van — kiürítés és újra")
+            _ok("több kiválasztás a szelvényen", f"{n_sel} kiválasztás")
             _clear_slip(page)
             continue
 
@@ -909,6 +971,7 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
         if fogad.count() == 0:
             log("  Fogadok gomb nem található!")
             screenshot(page, "vegas_fogad_gomb_nincs")
+            _ok("a Fogadok gomb nem található")
             continue
         _dismiss_cookie(page)
         before = _slip_text(page)
@@ -919,7 +982,7 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
         short = " ".join(text.split())[:200]
         if ok is False:
             log(f"  Vegas elutasította: {short}")
-            out["error"] = f"a Vegas elutasította: {short}"
+            _ok(f"a Vegas elutasította: {short}")
             _clear_slip(page)
             return "fail"
         if ok is None:
@@ -934,6 +997,8 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
         return "ok"
 
     log(f"  3 kísérlet után sem sikerült: {tip}")
+    if last == "fail":
+        out["error"] = f"3 kísérlet után sem: {out.get('error') or 'ismeretlen ok'}"
     return last
 
 
@@ -1041,17 +1106,25 @@ def _real_event_url(raw: dict, event_id) -> str | None:
 
 
 def place_real_tip(page, tip, username: str, password: str,
-                   stake: int, dry_run: bool, out: dict) -> str:
-    """Real Event tipp a Vegason. 'ok' | 'fail' | 'skipped' (odds esett / levették)."""
+                   stake: int, dry_run: bool, out: dict, uj_ful=None) -> str:
+    """Real Event tipp a Vegason. 'ok' | 'fail' | 'skipped' (odds esett / levették).
+    `out` és `uj_ful`: mint a place_tip-nél."""
     eid, oid = int(tip.event_id), int(tip.odds_id)
     log(f"Real Event (Vegas) tipp: {tip}")
-    for attempt in range(1, 4):
+
+    def _ok(error: str, detail: str = "") -> None:
+        out["error"], out["detail"] = error, detail
+
+    attempt, visszalepett = 0, False
+    while attempt < 3:
+        attempt += 1
         if attempt > 1:
             log(f"  {attempt}. kísérlet...")
         try:
             raw = _event_details(eid)
         except Exception as e:
             log(f"  Vegas API hiba: {e}")
+            _ok("a Vegas kínálata nem kérdezhető le", str(e))
             time.sleep(_rand_ms(2000, 4000))
             continue
         odd = next((o for o in raw.get("odds", []) if o.get("id") == oid), None)
@@ -1061,6 +1134,7 @@ def place_real_tip(page, tip, username: str, password: str,
             return "skipped"
         if odd.get("oddStatus") != _AKTIV or not odd.get("price"):
             log("  a kimenetel most felfüggesztve — újrapróbálás")
+            _ok("a kimenetel fel van függesztve")
             page.wait_for_timeout(random.randint(8000, 15000))
             continue
         price = float(odd["price"])
@@ -1089,12 +1163,17 @@ def place_real_tip(page, tip, username: str, password: str,
         except Exception as e:
             log(f"  navigáció hiba: {e}")
             screenshot(page, f"real_vegas_nav_hiba_{attempt}")
+            _ok("a meccs oldala nem töltött be", str(e))
             continue
         page.wait_for_timeout(random.randint(1500, 3000))
         _dismiss_cookie(page)
         if not is_logged_in(page):
             log("  Vegas session kiesett — újra bejelentkezés...")
+            _ok("a Vegas megrakás közben kiléptetett")
             ensure_logged_in(page, username, password)
+            if not visszalepett:         # a visszalépés ne vegyen el egyet a három próbából
+                visszalepett = True
+                attempt -= 1
             continue
 
         _clear_slip(page)
@@ -1109,7 +1188,7 @@ def place_real_tip(page, tip, username: str, password: str,
             # a piac nem a Népszerű fülön van (pl. lapok, szögletek) → a saját fülén
             found = _find_on_tabs(page, oid, piacnev, _market_tabs(raw, piac.get("id")))
         if not found:
-            out["error"] = f"a kimenetel gombja nem található a meccsoldalon (piac: {piacnev})"
+            _ok("a kimenetel gombja nem található a meccsoldalon", f"piac: {piacnev}")
             log(f"  odds-gomb nem található az oldalon (odd {oid}, piac {piacnev})")
             screenshot(page, f"real_vegas_odds_nem_talalt_{attempt}")
             continue
@@ -1120,9 +1199,15 @@ def place_real_tip(page, tip, username: str, password: str,
         if not _wait_stake(page):
             log("  szelvény nem jelent meg")
             screenshot(page, f"real_vegas_szelveny_nincs_{attempt}")
+            _ok("a szelvény nem jelent meg az odds-gomb megnyomása után",
+                _szelveny_diagnozis(page, oid))
+            log(f"  {out['detail']}")
+            if uj_ful and attempt < 3:
+                page = uj_ful()
             continue
         if page.locator(f"{_STAKE_SEL} >> visible=true").count() != 1:
             log("  a szelvényen nem pontosan egy kiválasztás van — kiürítés és újra")
+            _ok("több kiválasztás a szelvényen")
             _clear_slip(page)
             continue
         inp = page.locator(f"{_STAKE_SEL} >> visible=true").first
@@ -1142,6 +1227,7 @@ def place_real_tip(page, tip, username: str, password: str,
         if fogad.count() == 0:
             log("  Fogadok gomb nem található!")
             screenshot(page, "real_vegas_fogad_gomb_nincs")
+            _ok("a Fogadok gomb nem található")
             continue
         _dismiss_cookie(page)
         before = _slip_text(page)
@@ -1151,7 +1237,7 @@ def place_real_tip(page, tip, username: str, password: str,
         screenshot(page, "real_vegas_fogadas_utan")
         short = " ".join(text.split())[:200]
         if ok is False:
-            out["error"] = f"a Vegas elutasította: {short}"
+            _ok(f"a Vegas elutasította: {short}")
             log(f"  {out['error']}")
             _clear_slip(page)
             return "fail"
@@ -1165,6 +1251,7 @@ def place_real_tip(page, tip, username: str, password: str,
             log(f"  fogadás sikeresen leadva (szelvény ID: {out.get('bet_ref', '?')})")
         return "ok"
     log(f"  3 kísérlet után sem sikerült: {tip}")
+    out["error"] = f"3 kísérlet után sem: {out.get('error') or 'ismeretlen ok'}"
     return "fail"
 
 
@@ -1183,6 +1270,7 @@ class VegasEngine:
         self._page     = None
         self._real     = False
         self.last_error   = ""   # az utolsó sikertelen fogadás oka (értesítéshez)
+        self.last_error_detail = ""   # a részletek (a hibajelentéshez)
         self.last_bet_ref = ""   # az utolsó sikeres fogadás szelvény-ID-je
 
     def _real_page(self):
@@ -1270,6 +1358,40 @@ class VegasEngine:
         self._page    = None
         self._browser = None
 
+    def _uj_ful(self):
+        """Friss fül a régi helyett, ugyanabban a böngészőben (a belépés megmarad).
+
+        2026-11-24-én a dashboard egyik fülén fél órán át egyetlen odds-kattintásra sem
+        jött szelvény, a fülcsere utáni első tipp viszont rögtön felment."""
+        regi = self._page
+        try:
+            if not self.real:
+                save_session_storage(regi)
+            uj = regi.context.new_page()
+        except Exception as e:
+            log(f"  új fül nem nyitható ({e}) — marad a régi")
+            return regi
+        if self.real:
+            set_window(uj, visible=False)
+        else:
+            install_session_storage(uj)
+            _install_resource_blocker(uj)
+        self._page = uj
+        try:
+            regi.close()             # két nyitott Vegas-oldal mellett a Vegas kiléptet
+        except Exception as e:
+            log(f"  a régi fül nem zárható be: {e}")
+        log("  új fül a következő próbához")
+        return uj
+
+    def visszalep(self) -> None:
+        """Visszalépés, ha a Vegas két tipp között kiléptetett. Hibát dob, ha nem
+        sikerül (kézi belépésnél az ensure_logged_in már értesített)."""
+        try:
+            ensure_logged_in(self._page, self._username, self._password)
+        finally:
+            self._idle()
+
     def save_session(self) -> None:
         """Belépve a frissülő sütik mentése (a fiókadat-frissítés hívja)."""
         if self._page is not None and is_logged_in(self._page):
@@ -1277,38 +1399,42 @@ class VegasEngine:
 
     def place(self, tip: ParsedTip, stake: int = None) -> str:
         """Visszatérés: 'ok' | 'fail' | 'notfound' | 'line_changed'."""
-        self.last_error = self.last_bet_ref = ""
+        self.last_error = self.last_error_detail = self.last_bet_ref = ""
         if self._page is None:
+            self.last_error = "a böngésző nem fut"
             return "fail"
         out: dict = {}
         try:
             return place_tip(self._page, tip, self._username, self._password,
                              self._stake if stake is None else int(stake),
-                             self._dry_run, out)
+                             self._dry_run, out, self._uj_ful)
         except Exception as exc:
             log(f"  kivétel: {exc}")
-            out.setdefault("error", f"kivétel: {exc}")
+            out["error"], out["detail"] = f"kivétel: {exc}", ""
             return "fail"
         finally:
             self.last_error   = out.get("error", "")
+            self.last_error_detail = out.get("detail", "")
             self.last_bet_ref = out.get("bet_ref", "")
             self._idle()
 
     def place_real(self, tip, stake: int = None) -> str:
         """Real Event tipp. Visszatérés: 'ok' | 'fail' | 'skipped'."""
-        self.last_error = self.last_bet_ref = ""
+        self.last_error = self.last_error_detail = self.last_bet_ref = ""
         if self._page is None:
+            self.last_error = "a böngésző nem fut"
             return "fail"
         out: dict = {}
         try:
             return place_real_tip(self._page, tip, self._username, self._password,
                                   self._stake if stake is None else int(stake),
-                                  self._dry_run, out)
+                                  self._dry_run, out, self._uj_ful)
         except Exception as exc:
             log(f"  kivétel: {exc}")
-            out.setdefault("error", f"kivétel: {exc}")
+            out["error"], out["detail"] = f"kivétel: {exc}", ""
             return "fail"
         finally:
             self.last_error   = out.get("error", "")
+            self.last_error_detail = out.get("detail", "")
             self.last_bet_ref = out.get("bet_ref", "")
             self._idle()
