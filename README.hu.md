@@ -321,6 +321,7 @@ Telegram-csatorna
 | `A Telegram munkamenet ezen a gépen … nem olvasható` | Futtasd: `python main.py --setup` |
 | `Érvénytelen token` | Másold be újra a @BotFather-től kapott teljes tokent |
 | `Az oldalon nem látszik a belépés` | A program magától megpróbál visszalépni. Ha ehhez ember kell, néhány percen belül szól Telegramon (ha van értesítő bot), nem csak a következő tippnél. |
+| `Vegas kampányablak elrejtve` | Nincs teendő. A Vegas bónuszablaka (például a karácsonyi szerencsekerék) letakarná az odds-gombokat, ezért a program a saját Chrome-jában elrejti. Nem pörget és nem fogad el bónuszt. A saját böngésződben továbbra is használhatod. |
 | `Vegas: kézi belépés kell (Cloudflare-ellenőrzés)` | Amíg nem lépsz be, minden Vegas-tipp kimarad. A Vegas fülön kattints a **Vegas belépés** gombra. Megnyílik a Chrome, ott lépj be (a jelszó a vágólapon van), pipáld be az ellenőrzést, majd kattints a **Kész, beléptem** gombra. A program elmenti a belépést, és onnan azzal fogad. Ha a Vegas indításkor kimaradt, állítsd le és indítsd újra a figyelést. Ehhez telepített Google Chrome kell. |
 
 ---

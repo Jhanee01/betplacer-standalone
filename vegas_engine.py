@@ -347,8 +347,73 @@ _POPUP_CLOSE_SEL = ("[data-popup-center-dialog] [data-popup-center-close-button]
                     "[data-popup-center-dialog] .popup-center__metaDismiss")
 
 
+# Kampányablakok (2026 decembere: karácsonyi szerencsekerék és hasonlók). Az egész lapot
+# letakarják, és minden oldalbetöltéskor újra feljönnek: 2026-12-16/17-én emiatt bukott el
+# a barátok minden Vegas-tippje. A bezáró gombjuknak nincs felismerhető neve, a közepükön
+# viszont pörgető / bónuszt elfogadó gomb van → NEM kattintunk bele, csak elrejtjük a saját
+# böngészőnkben. A bónusz így megmarad, a felhasználó kézzel felhasználhatja.
+# A figyelő a később felugró ablakot is azonnal elrejti: ha épp kattintás közben jönne, a
+# kattintás a pörgető gombra eshetne. A hívás az előző óta elrejtett ablakokat adja vissza.
+# A szabályzat-, felelősjáték- és azonosító-ablakokat nem rejtjük el.
+# Ha egy „popup-center” ablaknak van bezáró gombja, azt a _close_popups nyomja meg; csak
+# akkor rejtjük el, ha attól sem tűnt el (`mind`).
+_KAMPANY_REJT_JS = r"""([bezaro, mind]) => {
+  const BONUSZ = /bónusz|free ?spin|ingyenes fogadás/i;
+  const NEM_REJTHETO = /szabályzat|felelős|limit|önkizár|igazol|azonosít|jelszó/i;
+  const OLDAL = "[data-fbp-odd], [data-qid='navigation-user'], [data-qid='nav-login-btn']";
+  const fix = e => getComputedStyle(e).position === 'fixed';
+  const rejt = e => e.style.setProperty('display', 'none', 'important');
+  const atnez = mind => {
+    const nevek = window.__bpElrejtve, eddig = nevek.length;
+    for (const d of document.querySelectorAll("[role='dialog'], dialog, [data-popup-center-dialog]")) {
+      if (!d.getClientRects().length) continue;
+      const kozpont = d.closest('[data-popup-center-dialog]');
+      if (kozpont && !mind && kozpont.querySelector(bezaro)) continue;
+      const szoveg = d.innerText.trim().replace(/\s+/g, ' ');
+      if (!(kozpont && mind) && !d.querySelector("[class*='gmf-modal']")
+          && !(BONUSZ.test(szoveg) && !NEM_REJTHETO.test(szoveg))) continue;
+      let gyoker = d.closest('dialog') || d;           // a háttér is ezen belül van
+      for (let s = gyoker.parentElement; s && s !== document.body; s = s.parentElement)
+        if (fix(s)) gyoker = s;
+      if (gyoker.querySelector(OLDAL)) continue;       // ez maga az oldal, nem ablak
+      rejt(gyoker);
+      nevek.push(szoveg.slice(0, 80) || 'szöveg nélkül');
+    }
+    if (nevek.length > eddig) {
+      document.body.classList.remove('no-scroll', 'modal-open');
+      // külön elemként ottmaradt üres, teljes képernyős háttér
+      const h = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      if (h && h !== document.body && fix(h) && !h.innerText?.trim() && h.tagName !== 'IFRAME'
+          && h.offsetWidth >= innerWidth * 0.95 && h.offsetHeight >= innerHeight * 0.95
+          && !h.querySelector(OLDAL)) rejt(h);
+    }
+  };
+  if (!window.__bpElrejtve) {
+    window.__bpElrejtve = [];
+    new MutationObserver(() => atnez(false)).observe(document.documentElement, {childList: true, subtree: true});
+  }
+  atnez(mind);
+  return window.__bpElrejtve.splice(0);
+}"""
+
+
+def _kampanyablak_elrejt(page, mind: bool = False) -> bool:
+    """A lapot letakaró kampányablak elrejtése, innentől a később felugróké is (az oldal
+    újratöltéséig). True, ha az előző hívás óta volt mit elrejteni."""
+    try:
+        nevek = page.evaluate(_KAMPANY_REJT_JS, [_POPUP_CLOSE_SEL, mind])
+    except Exception as e:
+        log(f"  Vegas kampányablak elrejtése sikertelen: {e}")
+        return False
+    for nev in nevek:
+        log(f"  Vegas kampányablak elrejtve: {nev}")
+    return bool(nevek)
+
+
 def _close_popups(page):
-    """Bezárja a felugró reklámablakokat (egymás után több is jöhet)."""
+    """A felugró reklámablakok (egymás után több is jöhet): a kampányablakot elrejti, a
+    „popup-center” ablakot a saját bezáró gombjával bezárja."""
+    _kampanyablak_elrejt(page)
     for _ in range(3):
         try:
             btn = page.locator(f"{_POPUP_CLOSE_SEL} >> visible=true")
@@ -365,7 +430,9 @@ def _close_popups(page):
                 page.wait_for_timeout(500)
             except Exception:
                 pass
-            return
+            break
+    if page.locator(f"{_POPUP_CLOSE_SEL} >> visible=true").count() > 0:
+        _kampanyablak_elrejt(page, mind=True)       # a bezáró gombja nem működött
 
 
 def _dismiss_cookie(page):
@@ -376,6 +443,7 @@ def _dismiss_cookie(page):
     „Tovább játszom” gombbal — különben az ablak eltakarja az odds-gombot és a szelvény
     nem nyílik meg. A frissített Részvételi Szabályzat ablakát elfogadja (_accept_terms),
     a reklámablakokat bezárja (_close_popups)."""
+    _kampanyablak_elrejt(page)       # elsőként: a lenti kattintások ne ebbe menjenek
     _accept_terms(page)
     _close_popups(page)
     try:
@@ -680,6 +748,7 @@ def _login_once(page, username: str, password: str):
     human_click(page, submit.first)
     log("  login elküldve, várakozás...")
     page.wait_for_timeout(5000)
+    _kampanyablak_elrejt(page)
     if _accept_terms(page):          # a szabályzat-ablak a belépés után ugrik fel
         page.wait_for_timeout(2000)
     _close_popups(page)              # a reklámablak is
@@ -763,6 +832,37 @@ def _wait_stake(page, timeout_ms: int = 12000) -> bool:
     return page.locator(f"{_STAKE_SEL} >> visible=true").count() > 0
 
 
+def _odds_kattintas(page, odd_id) -> bool:
+    """Megnyomja az odds-gombot. True, ha megjelent a szelvény.
+
+    Ha közben ugrott fel kampányablak, az elnyelte a kattintást → elrejtés után még egy.
+    (Ha mégis célba ért volna az első, a második csak leveszi a kijelölést: dupla fogadás
+    nem lehet belőle, a Fogadok gombot itt még nem nyomtuk meg.)"""
+    gomb = page.locator(f"[data-fbp-odd='{odd_id}']").first
+    _close_popups(page)
+    human_click(page, gomb)
+    if _wait_stake(page, 5000):
+        return True
+    if _kampanyablak_elrejt(page):
+        human_click(page, gomb)
+    return _wait_stake(page)
+
+
+# Mi van a gomb közepén: „semmi”, vagy az azt takaró elem és a szülei (címke, azonosító, osztály)
+_TAKARO_JS = """g => {
+  const r = g.getBoundingClientRect();
+  const e = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  if (!e) return 'a gomb a képen kívül van';
+  if (g.contains(e) || e.shadowRoot?.contains(g)) return 'semmi';
+  const lanc = [];
+  for (let x = e; x && x !== document.body && lanc.length < 6; x = x.parentElement)
+    lanc.push(x.tagName.toLowerCase() + (x.id ? '#' + x.id : '')
+              + (x.getAttribute('role') ? '[' + x.getAttribute('role') + ']' : '')
+              + [...x.classList].slice(0, 2).map(c => '.' + c).join(''));
+  return lanc.join(' < ');
+}"""
+
+
 def _szelveny_diagnozis(page, odd_id) -> str:
     """Mi látszik az oldalon, ha az odds-gomb megnyomása után nincs szelvény. A
     hibajelentésbe kerül: 2026-12-15-én 7 tipp bukott el így a barátok gépén, és a
@@ -781,6 +881,8 @@ def _szelveny_diagnozis(page, odd_id) -> str:
         ("belépve", lambda: is_logged_in(page)),
         ("odds-gomb", lambda: page.locator(f"[data-fbp-odd='{odd_id}']").first
             .get_attribute("class", timeout=1000)),
+        ("takarja", lambda: page.locator(f"[data-fbp-odd='{odd_id}']").first
+            .evaluate(_TAKARO_JS, timeout=1000)),
         ("felugró ablak", lambda: " / ".join(
             " ".join(t.split())[:100] for t in page.locator(ablakok).all_inner_texts()[:3]) or "nincs"),
         ("szelvény", lambda: " ".join(_slip_text(page).split())[:200] or "üres"),
@@ -931,11 +1033,9 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
             continue
         last = "fail"
         log(f"  O/U {tip.line} {pick} ({found['name']} @ {found['price']}) → kattintás")
-        _close_popups(page)    # késve felugró reklám ne kapja el a kattintást
-        human_click(page, page.locator(f"[data-fbp-odd='{odd['id']}']").first)
 
         # 4. Szelvény: pontosan egy kiválasztás, tét beírása.
-        if not _wait_stake(page):
+        if not _odds_kattintas(page, odd["id"]):
             log("  szelvény nem jelent meg")
             screenshot(page, f"vegas_szelveny_nincs_{attempt}")
             _ok("a szelvény nem jelent meg az odds-gomb megnyomása után",
@@ -952,6 +1052,7 @@ def place_tip(page, tip: ParsedTip, username: str, password: str,
             continue
 
         inp = page.locator(f"{_STAKE_SEL} >> visible=true").first
+        _kampanyablak_elrejt(page)       # a tét ne egy közben felugró ablakba menjen
         human_click(page, inp)
         page.keyboard.press("Control+A")
         page.keyboard.press("Delete")
@@ -1193,10 +1294,8 @@ def place_real_tip(page, tip, username: str, password: str,
             screenshot(page, f"real_vegas_odds_nem_talalt_{attempt}")
             continue
         log(f"  {tip.piac} — {found['name']} @ {found['price']} → kattintás")
-        _close_popups(page)    # késve felugró reklám ne kapja el a kattintást
-        human_click(page, page.locator(f"[data-fbp-odd='{oid}']").first)
 
-        if not _wait_stake(page):
+        if not _odds_kattintas(page, oid):
             log("  szelvény nem jelent meg")
             screenshot(page, f"real_vegas_szelveny_nincs_{attempt}")
             _ok("a szelvény nem jelent meg az odds-gomb megnyomása után",
@@ -1211,6 +1310,7 @@ def place_real_tip(page, tip, username: str, password: str,
             _clear_slip(page)
             continue
         inp = page.locator(f"{_STAKE_SEL} >> visible=true").first
+        _kampanyablak_elrejt(page)       # a tét ne egy közben felugró ablakba menjen
         human_click(page, inp)
         page.keyboard.press("Control+A")
         page.keyboard.press("Delete")

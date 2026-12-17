@@ -55,6 +55,7 @@ class MegrakasTest(unittest.TestCase):
             "lookup": lambda eid: dict(PIAC), "_event_details": lambda eid: RESZLETEK,
             "screenshot": lambda *a: None, "_dismiss_cookie": lambda p: None,
             "_clear_slip": lambda p: None, "_close_popups": lambda p: None,
+            "_kampanyablak_elrejt": lambda p: False,
             "_find_odd": lambda p, oid: {"name": "4,5 felett", "price": 1.9},
             "_find_on_tabs": lambda p, oid, n, f: {"name": "157 felett", "price": 2.0},
             "_szelveny_diagnozis": lambda p, oid: f"diagnózis: {p.nev}",
@@ -75,7 +76,7 @@ class MegrakasTest(unittest.TestCase):
     def test_hianyzo_szelveny_utan_uj_fulon_probal_es_sikerul(self):
         for valos in (False, True):
             with self.subTest(valos=valos), \
-                    mock.patch.object(ve, "_wait_stake", lambda p: p.nev == "új"):
+                    mock.patch.object(ve, "_wait_stake", lambda p, *a: p.nev == "új"):
                 self.kattintas.clear()
                 nyitott = []
                 self.assertEqual(self.rak(valos, lambda: nyitott.append(1) or _Lap("új")), "ok")
@@ -86,7 +87,7 @@ class MegrakasTest(unittest.TestCase):
 
     def test_ha_sosem_jon_szelveny_az_ok_bekerul_a_jelentesbe(self):
         for valos in (False, True):
-            with self.subTest(valos=valos), mock.patch.object(ve, "_wait_stake", lambda p: False):
+            with self.subTest(valos=valos), mock.patch.object(ve, "_wait_stake", lambda p, *a: False):
                 nyitott = []
                 self.assertEqual(self.rak(valos, lambda: nyitott.append(1) or _Lap("új")), "fail")
                 self.assertEqual(self.out["error"], "3 kísérlet után sem: a szelvény nem jelent "
@@ -103,7 +104,7 @@ class MegrakasTest(unittest.TestCase):
                 with mock.patch.object(ve, "is_logged_in", lambda p: belepve["be"]), \
                         mock.patch.object(ve, "ensure_logged_in",
                                           lambda *a: belepve.update(be=True)) , \
-                        mock.patch.object(ve, "_wait_stake", lambda p: next(szelveny)):
+                        mock.patch.object(ve, "_odds_kattintas", lambda p, oid: next(szelveny)):
                     self.assertEqual(self.rak(valos), "ok")
 
     def test_folyton_kilepteto_vegas_mellett_is_veget_er(self):
@@ -132,7 +133,7 @@ class MegrakasTest(unittest.TestCase):
         motor._page = _Lap("régi")
         with mock.patch.object(ve, "_park"), \
                 mock.patch.object(ve.VegasEngine, "_uj_ful", lambda s: _Lap("új")), \
-                mock.patch.object(ve, "_wait_stake", lambda p: False), \
+                mock.patch.object(ve, "_wait_stake", lambda p, *a: False), \
                 mock.patch.object(ve, "is_logged_in", lambda p: p.nev == "régi"), \
                 mock.patch.object(ve, "ensure_logged_in",
                                   side_effect=ve.VegasManualLoginNeeded(ve.MANUAL_LOGIN_MSG)):
