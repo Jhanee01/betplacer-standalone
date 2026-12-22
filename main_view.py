@@ -408,8 +408,10 @@ class MainView(QWidget):
         self._vegas_login_btn = QPushButton("Vegas belépés")
         self._vegas_login_btn.setObjectName("bpGold")
         self._vegas_login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._vegas_login_btn.setToolTip("Megnyílik a Chrome: lépj be kézzel (a jelszó a vágólapon), "
-                                         "majd kattints a „Kész, beléptem” gombra.")
+        self._vegas_login_btn.setToolTip("Ha fut a figyelés, a program lép be (ha emberi ellenőrzés kell, "
+                                         "új ablakban megnyitja a belépő-oldalt). Ha nem fut: megnyílik a "
+                                         "Chrome, lépj be kézzel (a jelszó a vágólapon), majd kattints a "
+                                         "„Kész, beléptem” gombra.")
         self._vegas_login_btn.clicked.connect(self._start_vegas_login)
         self._vegas_login_btn.setVisible(False)      # csak a Vegas fülön
         self._vegas_login_proc = None
@@ -691,6 +693,14 @@ class MainView(QWidget):
             self._vegas_login_proc.write(b"done\n")
             self._vegas_login_btn.setEnabled(False)
             self._vegas_login_btn.setText("Session mentése…")
+            return
+        import vegas_engine
+        if vegas_engine.gomb_belepes():
+            # Fut a Vegas-motor: ő lép be. Ha a külön script nyitna ablakot a motor
+            # Chrome-jában, a Cloudflare-pipa a rácsatlakozott motor miatt nem menne át.
+            self.append_log("[Vegas belépés] A futó program intézi: belép, vagy ha emberi "
+                            "ellenőrzés kell, új ablakban megnyitja a belépő-oldalt (a jelszó "
+                            "a vágólapra kerül). A belépés után magától folytatja.")
             return
         script = Path(__file__).resolve().parent / "vegas_login_manual.py"
         proc = QProcess(self)

@@ -45,6 +45,7 @@ LATE_RETRY_MIN_S  = 180
 # legfeljebb SETTLE_GIVE_UP_S-ig.
 INFO_REFRESH_S    = 300
 VEGAS_RELOGIN_GAP_S = 900    # kiléptetés után legfeljebb ennyi mp-enként lépünk vissza magunktól
+VEGAS_LOGIN_POLL_S = 2       # kézi Vegas-belépés alatt ennyi mp-enként nézünk rá (és a belépés-gombra)
 SETTLE_AFTER_MIN  = {"8min": 15, "12min": 20}
 REAL_SETTLE_AFTER_MIN = 130   # Real Event: valódi meccs, ennyivel a kezdés után érdemes először nézni
 SETTLE_RETRY_S    = 300
@@ -375,6 +376,13 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
         try:
             await loop.run_in_executor(ex, eng.start)
         except Exception as e:
+            if isinstance(e, VegasManualLoginNeeded) and getattr(eng, "kezi_belepes_alatt", False):
+                # A Vegas nem marad ki: a motor megnyitja a belépő-ablakot, és a kézi
+                # belépés után magától folytatja (_vegas_belepes_loop).
+                log(f"[{label}] A belépéshez emberi ellenőrzés (Cloudflare) kell — a belépő-oldal "
+                    "új ablakban megnyílik. Addig a Vegas-tippek kimaradnak.", "warn")
+                engines[bm], executors[bm] = eng, ex
+                continue
             log(f"[{label}] Bejelentkezés sikertelen: {e} — ez az iroda most kimarad.",
                 "error")
             traceback.print_exc()
@@ -403,12 +411,24 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
     # szükség esetén újraindítjuk + újra belépünk (az iroda saját szálán).
     def _engine_alive(eng) -> bool:
         try:
-            return (eng._browser is not None and eng._browser.is_connected()
-                    and eng._page is not None and not eng._page.is_closed())
+            if not (eng._browser is not None and eng._browser.is_connected()
+                    and eng._page is not None and not eng._page.is_closed()):
+                return False
+            # Vegas a valódi Chrome-ban: a leállt / közben újraindult Chrome-ot a
+            # Playwright csak a következő hívásnál venné észre
+            same = getattr(eng, "chrome_ugyanaz", None)
+            return same() if same else True
         except Exception:
             return False
 
+    def _kezi_var(bm: str) -> bool:
+        """A Vegas-motor kézi belépésre vár: szándékosan nincs a Chrome-ra csatlakozva
+        (a Cloudflare-pipa csak így megy át), ezért nem is indítjuk újra."""
+        return bool(getattr(engines[bm], "kezi_belepes_alatt", False))
+
     async def _ensure_engine(bm: str) -> bool:
+        if _kezi_var(bm):
+            return False
         eng, ex = engines[bm], executors[bm]
         if await loop.run_in_executor(ex, lambda: _engine_alive(eng)):
             return True
@@ -426,6 +446,10 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
         try:
             await loop.run_in_executor(ex, eng.start)
         except Exception as e:
+            if isinstance(e, VegasManualLoginNeeded) and _kezi_var(bm):
+                log(f"[{label}] Böngésző újraindítva — a belépéshez emberi ellenőrzés kell, a "
+                    "belépő-oldal új ablakban megnyílik.", "warn")
+                return False
             log(f"[{label}] A böngésző újraindítása sikertelen: {e}", "error")
             hibakoveto.hiba("Böngésző-újraindítás sikertelen", iroda=label, kivetel=e)
             return False
@@ -438,23 +462,30 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
     next_info: dict = {bm: 0.0 for bm in engines}
     last_settle: dict = {bm: 0.0 for bm in engines}
     # Vegas-kiléptetés: „kint” = kézi belépésre vár (már szóltunk róla)
-    vegas_ki = {"kint": False, "proba": 0.0}
+    vegas_ki = {"kint": "vegas" in engines and _kezi_var("vegas"), "proba": 0.0}
 
-    async def _vegas_kileptetve():
+    async def _vegas_kileptetve(gombbal: bool = False):
         """A Vegas két tipp között kiléptetett: azonnal visszalépünk, és ha nem megy, a
         felhasználó rögtön megtudja. 2026-12-16-ig ez csak a következő tippnél derült ki:
         egy barátnál egy éjszaka alatt 11 Vegas-tipp maradt ki így.
 
-        Egy kiléptetésre egy próba: a belépő-űrlapot nem nyitogatjuk 5 percenként."""
+        Egy kiléptetésre egy próba: a belépő-űrlapot nem nyitogatjuk 5 percenként. A
+        „Vegas belépés” gomb (`gombbal`) ettől függetlenül azonnal próbál."""
         now = datetime.now().timestamp()
-        if vegas_ki["kint"] or now - vegas_ki["proba"] < VEGAS_RELOGIN_GAP_S:
+        if not gombbal and (vegas_ki["kint"] or now - vegas_ki["proba"] < VEGAS_RELOGIN_GAP_S):
             return
         vegas_ki["proba"] = now
-        log("[Vegas] Az oldalon nem látszik a belépés — visszalépés...", "warn")
+        if not gombbal:
+            log("[Vegas] Az oldalon nem látszik a belépés — visszalépés...", "warn")
         try:
             await loop.run_in_executor(executors["vegas"], engines["vegas"].visszalep)
         except Exception as e:
             vegas_ki["kint"] = True
+            if isinstance(e, VegasManualLoginNeeded) and _kezi_var("vegas"):
+                # a motor megnyitja a belépő-ablakot, és Telegramon is szólt
+                log("[Vegas] A belépéshez emberi ellenőrzés (Cloudflare) kell — a belépő-oldal "
+                    "új ablakban megnyílik. Addig a Vegas-tippek kimaradnak.", "warn")
+                return
             log(f"[Vegas] A Vegas kiléptetett, és nem sikerült visszalépni ({e}) — addig a "
                 "Vegas-tippek kimaradnak.", "error")
             # a kézi belépés kéréséről a motor maga értesít (ensure_logged_in)
@@ -463,10 +494,13 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
                                    "visszalépni. Addig a Vegas-tippek kimaradnak. Nézd meg a "
                                    f"BetPlacert, vagy lépj be a Vegas belépés gombbal.\nOk: {e}")
             return
+        vegas_ki["kint"] = False
         log("[Vegas] Belépve.", "ok")
 
     async def _refresh_info(bm: str):
-        if not await _ensure_engine(bm):
+        # kézi belépésre váró Vegas: nincs mit olvasni (az _ensure_engine közben is
+        # válthat várakozásra, ha az újraindított böngészőben pipa kell)
+        if not await _ensure_engine(bm) or _kezi_var(bm):
             next_info[bm] = datetime.now().timestamp() + INFO_REFRESH_S
             return
         try:
@@ -683,6 +717,8 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
         for bm in engines:
             label = BOOKMAKER_LABEL[bm]
             try:
+                if _kezi_var(bm):
+                    raise RuntimeError("a fiók kézi belépésre vár")
                 async with place_lock:
                     rows = await loop.run_in_executor(
                         executors[bm],
@@ -750,6 +786,47 @@ async def run_session(log, foot=None, stop_event=None, on_status=None):
     acc_task = asyncio.create_task(_account_loop())
     tasks.add(acc_task)
     acc_task.add_done_callback(tasks.discard)
+
+    async def _vegas_belepes_loop():
+        """A kézi Vegas-belépés kísérése és a „Vegas belépés” gomb.
+
+        Amíg a felhasználó a Cloudflare-pipát teszi ki, a motor nincs a Chrome-ra
+        csatlakozva (csak így megy át): itt nyílik meg a belépő-ablak, itt derül ki, hogy
+        belépett, és itt csatlakozik vissza a motor. Minden a motor saját szálán fut."""
+        eng = engines["vegas"]
+
+        def _naplo():
+            for szoveg, fajta in vegas_engine.uzenetek_ki():
+                log(f"[Vegas] {szoveg.removeprefix('Vegas: ')}", fajta)
+
+        while not (stop_event and stop_event.is_set()):
+            await asyncio.sleep(VEGAS_LOGIN_POLL_S)
+            try:
+                if vegas_engine.gomb_keres_volt():
+                    if _kezi_var("vegas"):
+                        await loop.run_in_executor(executors["vegas"], eng.belepo_ablak_elore)
+                    else:
+                        log("[Vegas] Belépés a „Vegas belépés” gombbal...", "info")
+                        async with place_lock:
+                            # leállt böngészőt előbb újraindítja (az maga is belép)
+                            if await _ensure_engine("vegas"):
+                                await _vegas_kileptetve(gombbal=True)
+                        next_info["vegas"] = 0.0     # friss fiókadatok a főablakba
+                if _kezi_var("vegas"):
+                    vegas_ki["kint"] = True
+                    var = await loop.run_in_executor(executors["vegas"], eng.kezi_belepesre_var)
+                    _naplo()
+                    if not var:
+                        async with place_lock:      # belépve? → „Újra belépve”
+                            await _refresh_info("vegas")
+                _naplo()
+            except Exception as e:
+                log(f"[Vegas] A belépés figyelése hibázott: {e}", "warn")
+
+    if "vegas" in engines and hasattr(engines["vegas"], "kezi_belepesre_var"):
+        login_task = asyncio.create_task(_vegas_belepes_loop())
+        tasks.add(login_task)
+        login_task.add_done_callback(tasks.discard)
 
     channel_ok: dict = {}       # csatorna-felirat → tagja-e a fiók (elérhető-e)
     unreachable: set = set()    # nem kötelező csatorna (Real Event), amelynek a fiók nem tagja

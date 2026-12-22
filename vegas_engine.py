@@ -410,6 +410,110 @@ def _kampanyablak_elrejt(page, mind: bool = False) -> bool:
     return bool(nevek)
 
 
+# ── A program oldal-scriptjei (v5.4.0, a dashboard 2026-12-20…22-i tapasztalatai) ─────
+# Minden oldalbetöltéskor futnak a motor Vegas-fülein. Csak a vegas.hu főoldalán: a
+# Cloudflare-ellenőrzés keretében (challenges.cloudflare.com) és minden más idegen
+# keretben azonnal kilépnek.
+_FOKERET_OR = (r"if (window !== window.top"
+               r" || !/(^|\.)vegas\.hu$/.test(location.hostname)) return;")
+
+
+def _betolteskor(fuggveny: str, *args) -> str:
+    """A `fuggveny` (JS) hívása a főkeretben, amint van dokumentum."""
+    return ("(() => { " + _FOKERET_OR + " const run = () => (" + fuggveny + ")("
+            + ", ".join(json.dumps(a) for a in args) + ");"
+            " if (document.documentElement) run();"
+            " else document.addEventListener('readystatechange', run, {once: true}); })()")
+
+
+# Hang: az elrejtett karácsonyi szerencsekerék zenéje a képernyőn kívüli ablakban is
+# szólt, és minden oldalbetöltéskor újraindult. A programnak hang nem kell: minden hang-
+# és videóelem némítva szól (a play() előtt némít, a DOM-on kívüli `new Audio()`-t is; a
+# magától indulót az indulásakor, a már szólót azonnal). A Vegas-Chrome --mute-audio
+# kapcsolóval is indul; az a Chrome következő indításától él.
+_NEMIT_JS = (
+    "(() => { " + _FOKERET_OR
+    + " const nemit = m => { try { m.muted = true; } catch (e) {} };"
+    " const P = HTMLMediaElement.prototype;"
+    " if (!window.__bpNemitva) { window.__bpNemitva = true; const play = P.play;"
+    "   P.play = function () { nemit(this); return play.apply(this, arguments); };"
+    "   window.addEventListener('play', e => { if (e.target instanceof HTMLMediaElement)"
+    " nemit(e.target); }, true); }"
+    " document.querySelectorAll('audio, video').forEach(nemit); })()")
+
+# Munkamenet: a Vegas hozzáférési tokenje 60 percig él (localStorage „authentication”). A
+# lejárat előtt 30 mp-cel az oldal visszaszámláló ablakot dob („Erősítse meg a
+# munkamenetet.”): aki megnyomja a gombját, annak frissíti a tokent, különben kiléptet. A
+# motor ablaka a képernyőn kívül van, senki nem nyomta meg, így a Vegas óránként
+# kiléptetett, és minden visszalépéshez Cloudflare-pipa kellett. Ezt az egy ablakot a
+# program nyugtázza. Felismerés: a kétjegyű visszaszámláló (.modal-terms__title-accent a
+# .modal-body__title-ban) és a mellette lévő EGYETLEN gomb. A gomb az élő oldalon nem
+# <button>, hanem <div role="button">Folytatás</div> (2026-12-21). A .modal-terms
+# osztályt sok más ablak is használja (feltételek, ajánlatok): azokhoz nem nyúl; az
+# inaktivitás-ablaknak két gombja van. A nyugtázások a fül sessionStorage-ába kerülnek, a
+# naplóba az 5 percenkénti fiókolvasás írja őket (munkamenet_nyugtak).
+_NYUGTA_KULCS = "__bp_session_check"
+_NYUGTAZO_JS = r"""(kulcs) => {
+  if (window.__bpSessionCheckOn) return;
+  window.__bpSessionCheckOn = true;
+  const nez = () => {
+    for (const t of document.querySelectorAll('.modal-body__title .modal-terms__title-accent')) {
+      if (!/^\d{1,2}$/.test((t.textContent || '').trim())) continue;
+      const torzs = t.closest('.modal-body__title').parentElement;   // szöveg + gomb
+      const ablak = t.closest('.modal-terms') || t.closest("[role='dialog'], dialog") || torzs;
+      if (!torzs || ablak.dataset.bpNyugtazva) continue;
+      const gombok = torzs.querySelectorAll("button, [role='button']");
+      if (gombok.length !== 1) continue;
+      ablak.dataset.bpNyugtazva = '1';
+      let lista = [];
+      try { lista = JSON.parse(sessionStorage.getItem(kulcs) || '[]'); } catch (e) {}
+      lista.push({t: Date.now(), szoveg: ablak.innerText.trim().replace(/\s+/g, ' ').slice(0, 120)});
+      try { sessionStorage.setItem(kulcs, JSON.stringify(lista.slice(-20))); } catch (e) {}
+      gombok[0].click();
+    }
+  };
+  new MutationObserver(nez).observe(document.documentElement, {childList: true, subtree: true});
+  nez();
+}"""
+
+
+def oldal_scriptek(ctx, page=None) -> None:
+    """A kampányablak-rejtő, a munkamenet-nyugtázó és a hangnémító a context minden
+    oldalbetöltésére. Ha `page` adott (átvett, már betöltött fül), a nyugtázó és a némító
+    azon azonnal is elindul; a rejtőt ott a _kampanyablak_elrejt indítja."""
+    nyugtazo = _betolteskor(_NYUGTAZO_JS, _NYUGTA_KULCS)
+    try:
+        ctx.add_init_script(_betolteskor(_KAMPANY_REJT_JS, [_POPUP_CLOSE_SEL, False]))
+        ctx.add_init_script(nyugtazo)
+        ctx.add_init_script(_NEMIT_JS)
+        if page is not None:
+            page.evaluate(nyugtazo)
+            page.evaluate(_NEMIT_JS)
+    except Exception as e:
+        log(f"  Vegas oldal-scriptek telepítése sikertelen: {e}")
+
+
+def munkamenet_nyugtak(page) -> None:
+    """A nyugtázott munkamenet-ellenőrzések a naplóba (és az új token lejárata)."""
+    try:
+        res = page.evaluate("""(kulcs) => {
+            const lista = JSON.parse(sessionStorage.getItem(kulcs) || '[]');
+            sessionStorage.removeItem(kulcs);
+            let lejar = null;
+            try { lejar = JSON.parse(localStorage.getItem('authentication')).expirationDate; } catch (e) {}
+            return {lista, lejar};
+        }""", _NYUGTA_KULCS)
+    except Exception:
+        return
+    from datetime import datetime as _dt
+    for n in res.get("lista") or []:
+        mikor = _dt.fromtimestamp(n["t"] / 1000).strftime("%H:%M:%S")
+        lejar = (_dt.fromtimestamp(res["lejar"] / 1000).strftime("%H:%M")
+                 if res.get("lejar") else "?")
+        log(f"Vegas: munkamenet-ellenőrzés nyugtázva {mikor}-kor (token-frissítés) — "
+            f"a token most {lejar}-ig érvényes. Ablak: {n.get('szoveg', '')}")
+
+
 def _close_popups(page):
     """A felugró reklámablakok (egymás után több is jöhet): a kampányablakot elrejti, a
     „popup-center” ablakot a saját bezáró gombjával bezárja."""
@@ -469,8 +573,49 @@ class VegasManualLoginNeeded(RuntimeError):
 
 MANUAL_LOGIN_MSG = ("Vegas: kézi belépés kell (Cloudflare-ellenőrzés) — "
                     "kattints a „Vegas belépés” gombra")
+SHOWN_MSG = ("Vegas: a belépő-ablak a képernyőn vár — lépj be kézzel, és pipáld ki az "
+             "ellenőrzést")
+KEZI_VAR_MSG = "a Vegas kézi belépésre vár (Cloudflare-ellenőrzés)"
 _MANUAL_NOTIFIED = [0.0]
 _SESSION_APPLIED = [0.0]   # a contextbe utoljára betöltött sessionfájl mtime-ja
+# Kézi belépésre várás (v5.4.0): a belépő-oldal külön, képernyőre hozott ablakban nyílik,
+# és a motor közben le van válva a Chrome-ról (ld. PROBE_URL). Várakozás alatt:
+# {"probe": a motor saját fülének target-ID-je, "login": a belépő-ablak fülének
+# target-ID-je (None, amíg nincs megnyitva), "exp0": a token lejárata a várakozás elején,
+# "next": a következő ellenőrzés ideje, "vagolap": eddig van a jelszó a vágólapon
+# (monotonic; 0 = nincs rajta)}.
+_AWAIT_HUMAN = [None]
+_REAL_CTX = [None]         # a valódi Vegas-Chrome contextje (csak ott van látható ablak)
+_MOTOR = [None]            # a valódi Chrome-ban futó motor (a „Vegas belépés” gombnak)
+_GOMB_KERES = [False]      # a „Vegas belépés” gombot futó motor mellett nyomták meg
+_UZENETEK: list = []       # a főablak naplójába szánt sorok: (szöveg, fajta)
+
+
+def _felhasznalonak(szoveg: str, fajta: str = "info") -> None:
+    """Sor a főablak naplójába (a futtató mag viszi ki) és a motor naplójába."""
+    log(szoveg)
+    _UZENETEK.append((szoveg, fajta))
+
+
+def uzenetek_ki() -> list:
+    """A főablaknak szánt, még ki nem írt sorok (kiürül)."""
+    ki, _UZENETEK[:] = list(_UZENETEK), []
+    return ki
+
+
+def gomb_belepes() -> bool:
+    """A „Vegas belépés” gomb. Ha a motor a valódi Chrome-ban fut, a belépést ő intézi
+    (True): a futtató mag a következő körben belépteti, vagy megnyitja a belépő-ablakot.
+    Különben False: nincs, ami a Chrome-ra csatlakozna, mehet a külön belépő-script."""
+    if _MOTOR[0] is None:
+        return False
+    _GOMB_KERES[0] = True
+    return True
+
+
+def gomb_keres_volt() -> bool:
+    volt, _GOMB_KERES[0] = _GOMB_KERES[0], False
+    return volt
 
 
 def belepve_lattuk() -> None:
@@ -516,7 +661,8 @@ def chrome_flags() -> list[str]:
             "--no-first-run", "--no-default-browser-check",
             "--disable-background-timer-throttling",
             "--disable-renderer-backgrounding",
-            "--disable-backgrounding-occluded-windows"]
+            "--disable-backgrounding-occluded-windows",
+            "--mute-audio"]               # a Vegas-kampányok zenéje ne szóljon
 
 
 def set_window(page, visible: bool) -> None:
@@ -537,19 +683,221 @@ def set_window(page, visible: bool) -> None:
         log(f"  Vegas-ablak {'előhozása' if visible else 'elrejtése'} sikertelen: {e}")
 
 
-def cdp_alive() -> bool:
+def cdp_browser_id() -> str | None:
+    """A futó Vegas-Chrome azonosítója (a böngésző-websocket címe: minden indításnál új),
+    vagy None, ha nem fut. Ebből látszik az is, ha a Chrome közben újraindult."""
     try:
-        urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=3).read()
-        return True
+        with urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/version",
+                                    timeout=3) as r:
+            return json.loads(r.read()).get("webSocketDebuggerUrl") or "?"
     except Exception:
+        return None
+
+
+def cdp_alive() -> bool:
+    return cdp_browser_id() is not None
+
+
+# ── Kézi belépés: a motor a pipálás idejére LEVÁLIK a Vegas-Chrome-ról (v5.4.0) ──────
+# 2026-12-21 (dashboard): a rácsatlakozott program mellett a Cloudflare-pipa „Ellenőrzés
+# sikertelen” lett, akárhányszor kattintott rá a felhasználó. Ugyanabban a Chrome-ban,
+# leállított programmal elsőre átment. A Playwright a Chrome minden fülére és iframe-jére
+# rákapcsolódik, a Cloudflare keretére is: a Cloudflare ezt szúrja ki, nem a gépet vagy a
+# profilt. A „Vegas belépés” gomb eddig a futó motor mellett nyitotta a belépő-ablakot,
+# vagyis ugyanebbe a hibába futott. Ezért kézi belépéskor:
+#  1. a motor a saját fülét a vegas.hu/robots.txt-re viszi (ugyanaz az origin, így közös a
+#     localStorage, de nem fut rajta a Vegas-oldal), és bontja a Playwright-kapcsolatot;
+#  2. böngészőszintű CDP-hívással új ablakot nyit a belépő-oldallal (ehhez a fülhöz nem
+#     csatlakozik), a jelszó a vágólapra kerül;
+#  3. a felhasználó maga lép be és pipál;
+#  4. a motor 3 mp-enként a SAJÁT fülén olvassa a localStorage „authentication” lejáratát;
+#     ha új, érvényes token jelent meg, bezárja a belépő-ablakot, és visszacsatlakozik.
+PROBE_URL = "https://vegas.hu/robots.txt"
+_AUTH_EXP_JS = ("(() => { try { const a = JSON.parse(localStorage.getItem('authentication')"
+                " || 'null'); return (a && a.expirationDate) || null; }"
+                " catch (e) { return null; } })()")
+_PROBE_EVERY_S = 3.0
+# A jelszó legfeljebb ennyi ideig marad a vágólapon. Az ablak órákig is várhat (éjszaka):
+# addig egy véletlen Ctrl+V bárhová beillesztené. A „Vegas belépés” gomb újra odateszi.
+VAGOLAP_S = 600
+
+
+class _CdpRaw:
+    """Nyers, böngészőszintű CDP-kapcsolat a Vegas-Chrome-hoz, Playwright nélkül. A
+    Playwright minden fülre és iframe-re rácsatlakozik; ez csak azt teszi, amit kérünk
+    (fülhöz csak attachToTarget-tel, Runtime.enable és automatikus csatlakozás nélkül)."""
+
+    def __init__(self, timeout: float = 5.0):
+        from websockets.sync.client import connect
+        url = cdp_browser_id()
+        if not url or url == "?":
+            raise RuntimeError("a Vegas-Chrome nem fut")
+        kw = dict(open_timeout=timeout, compression=None, max_size=None)
+        try:
+            # a websockets 15 óta a rendszer proxyján át menne; a helyi Chrome-hoz nem kell
+            self._ws = connect(url, proxy=None, **kw)
+        except TypeError:
+            self._ws = connect(url, **kw)        # régebbi websockets: nincs proxy-kezelés
+        self._n = 0
+        self._timeout = timeout
+
+    def send(self, method: str, params: dict | None = None, session: str | None = None) -> dict:
+        self._n += 1
+        msg = {"id": self._n, "method": method, "params": params or {}}
+        if session:
+            msg["sessionId"] = session
+        self._ws.send(json.dumps(msg))
+        deadline = time.monotonic() + self._timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError(f"CDP {method}: nincs válasz")
+            m = json.loads(self._ws.recv(timeout=left))
+            if m.get("id") == self._n:
+                if "error" in m:
+                    raise RuntimeError(f"CDP {method}: {m['error'].get('message')}")
+                return m.get("result") or {}
+
+    def close(self) -> None:
+        try:
+            self._ws.close()
+        except Exception:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def tab_ids() -> set[str] | None:
+    """A Vegas-Chrome nyitott füleinek target-ID-i (csak HTTP, egyik fülhöz sem
+    csatlakozik). None, ha most nem kérdezhető le."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/list", timeout=3) as r:
+            return {t["id"] for t in json.loads(r.read()) if t.get("type") == "page"}
+    except Exception:
+        return None
+
+
+def _ablak_elore(cdp: "_CdpRaw", tid: str) -> None:
+    win = cdp.send("Browser.getWindowForTarget", {"targetId": tid})["windowId"]
+    cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {"windowState": "normal"}})
+    cdp.send("Browser.setWindowBounds",
+             {"windowId": win, "bounds": {"left": 80, "top": 40, "width": 1400, "height": 950}})
+    cdp.send("Target.activateTarget", {"targetId": tid})
+
+
+def open_login_window() -> str:
+    """Új ablak a belépő-oldallal, a képernyőn. Csak böngészőszintű hívások: az új fülhöz a
+    motor nem csatlakozik. A fül target-ID-jét adja vissza."""
+    with _CdpRaw() as cdp:
+        tid = cdp.send("Target.createTarget",
+                       {"url": VEGAS_LOGIN_URL, "newWindow": True})["targetId"]
+        try:
+            _ablak_elore(cdp, tid)
+        except Exception as e:
+            log(f"  Vegas belépő-ablak elhelyezése sikertelen: {e}")
+        return tid
+
+
+def login_window_front(tid: str) -> None:
+    """A már nyitott belépő-ablak a képernyőre és előre."""
+    try:
+        with _CdpRaw() as cdp:
+            _ablak_elore(cdp, tid)
+    except Exception as e:
+        log(f"  Vegas belépő-ablak előhozása sikertelen: {e}")
+
+
+def probe_auth_exp(tid: str):
+    """A localStorage „authentication” lejárata (ms) a `tid` fülön, vagy None. Egy
+    pillanatra csak ehhez az egy fülhöz csatlakozik (a motor saját füle), a
+    belépő-ablakhoz nem."""
+    with _CdpRaw() as cdp:
+        sid = cdp.send("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
+        try:
+            res = cdp.send("Runtime.evaluate",
+                           {"expression": _AUTH_EXP_JS, "returnByValue": True}, session=sid)
+            return (res.get("result") or {}).get("value")
+        finally:
+            try:
+                cdp.send("Target.detachFromTarget", {"sessionId": sid})
+            except Exception:
+                pass
+
+
+def close_tab(tid: str) -> None:
+    try:
+        with _CdpRaw() as cdp:
+            cdp.send("Target.closeTarget", {"targetId": tid})
+    except Exception as e:
+        log(f"  Vegas belépő-ablak bezárása sikertelen: {e}")
+
+
+def _tid(page) -> str | None:
+    try:
+        cs = page.context.new_cdp_session(page)
+        tid = cs.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+        cs.detach()
+        return tid
+    except Exception:
+        return None
+
+
+def _kezi_varakozas_indit(page) -> None:
+    """A kézi belépésre várás előkészítése: a motor saját füle a figyelő-oldalra megy (a
+    rajta lévő Cloudflare-widget, amelyre a motor rá volt csatlakozva, eltűnik), és
+    megjegyezzük a mostani tokent. A leválást és az ablakot a
+    VegasEngine.kezi_belepesre_var intézi."""
+    try:
+        exp0 = page.evaluate(_AUTH_EXP_JS)
+    except Exception:
+        exp0 = None
+    page.goto(PROBE_URL, wait_until="domcontentloaded", timeout=30000)
+    _AWAIT_HUMAN[0] = {"probe": _tid(page), "login": None, "exp0": exp0,
+                       "next": 0.0, "vagolap": 0.0}
+
+
+def _jelszo_vagolap(w: dict, jelszo: str, on: bool) -> bool:
+    """A Vegas-jelszó a vágólapra VAGOLAP_S időre (előzmények és felhő nélkül), illetve
+    le onnan (csak ha még az van rajta). True, ha rákerült."""
+    if not jelszo:
         return False
+    try:
+        if on:
+            if titoktar.jelszo_vagolapra(jelszo):
+                w["vagolap"] = time.monotonic() + VAGOLAP_S
+                return True
+        elif w.get("vagolap"):
+            w["vagolap"] = 0.0
+            titoktar.jelszo_vagolaprol(jelszo)
+    except Exception as e:                    # a vágólap ne akassza meg a belépést
+        log(f"  vágólap-hiba: {e}")
+    return False
+
+
+def _end_human_wait(jelszo: str = "", close: bool = True) -> None:
+    """A kézi belépésre várás vége: a jelszó le a vágólapról, a belépő-ablak bezárul (ha
+    `close`), és a motor újra csatlakozhat a Vegas-Chrome-hoz."""
+    w, _AWAIT_HUMAN[0] = _AWAIT_HUMAN[0], None
+    if not w:
+        return
+    _jelszo_vagolap(w, jelszo, False)
+    if close and w.get("login"):
+        close_tab(w["login"])
 
 
 def chrome_start(wait_s: int = 25) -> bool:
     """A Vegas-Chrome elindítása (ha még nem fut). True, ha a CDP elérhető.
 
     A `cmd /c start` miatt a Chrome NEM a BetPlacer gyereke: a BetPlacer leállítása
-    nem zárja be, így a belépett session megmarad."""
+    nem zárja be, így a belépett session megmarad.
+
+    Üres lappal indul: a vegas.hu-s induló fül a motor keresésekor még nem töltött be, így
+    a motor újat nyitott, és két Vegas-oldal futott egymás mellett. Két egyszerre futó
+    Vegas-oldal tokenfrissítése ütközhet, ami kiléptetéshez vezet."""
     if cdp_alive():
         return True
     chrome = find_chrome()
@@ -558,7 +906,7 @@ def chrome_start(wait_s: int = 25) -> bool:
         return False
     PROFILE_DIR.mkdir(exist_ok=True)
     log("Vegas: a Vegas-Chrome indítása...")
-    subprocess.Popen(["cmd", "/c", "start", "", str(chrome), *chrome_flags(), VEGAS_URL],
+    subprocess.Popen(["cmd", "/c", "start", "", str(chrome), *chrome_flags(), "about:blank"],
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     deadline = time.time() + wait_s
     while time.time() < deadline:
@@ -728,7 +1076,12 @@ def _login_once(page, username: str, password: str):
         raise RuntimeError("Vegas: a belépő-űrlapot egy felugró ablak bezárta.")
     if _human_check_pending(page):
         screenshot(page, "vegas_emberi_ellenorzes")
-        raise VegasManualLoginNeeded(MANUAL_LOGIN_MSG)
+        if page.context is not _REAL_CTX[0]:
+            raise VegasManualLoginNeeded(MANUAL_LOGIN_MSG)    # headless: nincs ablak
+        # A felhasználó külön ablakban lép be, amíg a motor le van válva a Chrome-ról.
+        _kezi_varakozas_indit(page)
+        log(f"  {SHOWN_MSG}")
+        raise VegasManualLoginNeeded(SHOWN_MSG)
 
     for sel, value in ((f"{user_sel} >> visible=true", username),
                        ("input[name='password'] >> visible=true", password)):
@@ -764,10 +1117,15 @@ def ensure_logged_in(page, username: str, password: str, max_retries: int = 3):
             log(f"  {e}")
             if time.time() - _MANUAL_NOTIFIED[0] > 3600:
                 _MANUAL_NOTIFIED[0] = time.time()
+                teendo = ("A gépen új ablakban megnyílt a Vegas belépő-oldala: lépj be kézzel, "
+                          f"és pipáld ki az ellenőrzést. A jelszó {VAGOLAP_S // 60} percig a "
+                          "vágólapon van (Ctrl+V); ha később érsz oda, a BetPlacer „Vegas "
+                          "belépés” gombja újra odateszi."
+                          if _AWAIT_HUMAN[0] is not None else
+                          "Lépj be kézzel: BetPlacer → Vegas belépés.")
                 _notify("⚠️ Vegas: a belépéshez emberi ellenőrzés (Cloudflare) kell, a "
                         "BetPlacer nem tud belépni. Addig a Vegas-tippek kimaradnak. "
-                        "Lépj be kézzel: BetPlacer → Vegas belépés. "
-                        "Utána a program magától folytatja.")
+                        f"{teendo} Utána a program magától folytatja.")
             raise
         except Exception as e:
             log(f"  login hiba: {e}")
@@ -1369,24 +1727,45 @@ class VegasEngine:
         self._browser  = None
         self._page     = None
         self._real     = False
+        self._cdp_id   = None    # a Vegas-Chrome azonosítója a csatlakozáskor
         self.last_error   = ""   # az utolsó sikertelen fogadás oka (értesítéshez)
         self.last_error_detail = ""   # a részletek (a hibajelentéshez)
         self.last_bet_ref = ""   # az utolsó sikeres fogadás szelvény-ID-je
 
-    def _real_page(self):
-        """Fül a valódi Vegas-Chrome-ban (meglévő vegas.hu fül, vagy új). None, ha a
-        Chrome nem indítható / nem csatlakoztatható — akkor a headless út marad."""
+    def _real_page(self, sajat: str | None = None):
+        """Fül a valódi Vegas-Chrome-ban: a `sajat` target-ID-jű (a motor előző füle), egy
+        meglévő vegas.hu fül, vagy új. None, ha a Chrome nem indítható / nem
+        csatlakoztatható — induláskor akkor a headless út marad."""
         if not REAL_CHROME or not chrome_start():
             return None
         try:
+            self._cdp_id = cdp_browser_id()
             self._browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{CDP_PORT}")
             ctx = self._browser.contexts[0]
-            page = next((pg for pg in ctx.pages if "vegas.hu" in (pg.url or "")), None)
-            return page or ctx.new_page()
+            pages = [pg for pg in ctx.pages if "vegas.hu" in (pg.url or "")]
+            page = (next((pg for pg in pages if sajat and _tid(pg) == sajat), None)
+                    or next(iter(pages), None) or ctx.new_page())
+            oldal_scriptek(ctx, page)
+            _REAL_CTX[0] = ctx
+            return page
         except Exception as e:
-            log(f"  Vegas-Chrome csatlakozás sikertelen ({e}) — headless tartalék")
-            self._browser = None
+            log(f"  Vegas-Chrome csatlakozás sikertelen ({e})")
+            try:                              # félig felépült kapcsolat ne maradjon rajta
+                if self._browser is not None:
+                    self._browser.close()
+            except Exception:
+                pass
+            self._browser = self._cdp_id = None
             return None
+
+    def _valodi_ful(self, page) -> None:
+        """A valódi Chrome-ban átvett fül a motoré: az ablak a képernyőn kívülre megy."""
+        set_window(page, visible=False)
+        # a profil saját (friss) belépését ne írja felül egy régebbi sessionfájl
+        _SESSION_APPLIED[0] = session_mtime()
+        self._real = True
+        self._page = page
+        _MOTOR[0] = self
 
     def start(self):
         self._pw   = sync_playwright().__enter__()
@@ -1394,14 +1773,11 @@ class VegasEngine:
         page = self._real_page()
         if page is not None:
             log("Vegas: a fül a valódi Chrome-ban fut (CDP, képernyőn kívüli ablak)")
-            set_window(page, visible=False)
-            # a profil saját (friss) belépését ne írja felül egy régebbi sessionfájl
-            _SESSION_APPLIED[0] = session_mtime()
-            self._real = True
-            self._page = page
+            self._valodi_ful(page)
             ensure_logged_in(self._page, self._username, self._password)
             log("VegasEngine kész (valódi Chrome).")
             return
+        log("  Vegas: headless tartalék")
         self._browser = self._pw.chromium.launch(headless=True, args=_LAUNCH_ARGS)
         # 2026-10-21: az Altenar Cloudflare-je 403-mal tiltja a „HeadlessChrome” UA-t
         # (a sportfogadás-modul be sem töltődik) → normál Chrome UA.
@@ -1424,6 +1800,7 @@ class VegasEngine:
             log(f"  Vegas sessionfájl nem tölthető be ({e}) — session nélkül indul")
             context = self._browser.new_context(viewport=VIEWPORT, locale="hu-HU",
                                                 user_agent=ua)
+        oldal_scriptek(context)
         self._page    = context.new_page()
         install_session_storage(self._page)
         _install_resource_blocker(self._page)
@@ -1444,6 +1821,12 @@ class VegasEngine:
     def stop(self):
         # A valódi Chrome-nál a close() csak a CDP-kapcsolatot bontja: a Chrome és
         # benne a belépés megmarad.
+        if _MOTOR[0] is self:
+            _MOTOR[0] = None
+            _REAL_CTX[0] = None
+            # félbemaradt kézi belépés: a jelszó le a vágólapról, a belépő-ablak bezárul
+            # (a következő indulás különben azt venné át a saját fülének)
+            _end_human_wait(self._password)
         try:
             if self._browser:
                 self._browser.close()
@@ -1457,6 +1840,141 @@ class VegasEngine:
         self._pw      = None
         self._page    = None
         self._browser = None
+        self._cdp_id  = None
+
+    # ── Kézi belépés leválással (ld. PROBE_URL) ──────────────────────────────────────
+
+    @property
+    def kezi_belepes_alatt(self) -> bool:
+        """A motor kézi belépésre vár: szándékosan nincs a Chrome-ra csatlakozva."""
+        return _MOTOR[0] is self and _AWAIT_HUMAN[0] is not None
+
+    def chrome_ugyanaz(self) -> bool:
+        """Él még az a Vegas-Chrome, amelyhez a motor csatlakozott? A sync Playwright
+        is_connected()-je a következő hívásig nem veszi észre a Chrome leállását: e nélkül
+        a leállás utáni első tipp mindhárom próbája a halott fülön bukott volna el."""
+        return not self._real or (self._cdp_id is not None and cdp_browser_id() == self._cdp_id)
+
+    def _levalik(self) -> None:
+        """A Playwright-kapcsolat bontása a Vegas-Chrome-mal. A Chrome és a fülei
+        maradnak (connect_over_cdp-nél a close() csak a websocketet zárja)."""
+        browser, self._browser, self._page = self._browser, None, None
+        _REAL_CTX[0] = None
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception as e:
+                log(f"  Vegas-Chrome leválás: {e}")
+        log("Vegas: a program levált a Vegas-Chrome-ról — a belépés alatt nem csatlakozik hozzá")
+
+    def _visszacsatlakozik(self, sajat: str | None, belepes: bool = True) -> None:
+        """Újra a Vegas-Chrome-ra, a motor saját fülére. `belepes`: a belépés ellenőrzése
+        (ha megint emberi ellenőrzés kell, új várakozás indul). Ha a Chrome nem érhető el,
+        a motor böngésző nélkül marad: a futtató mag a következő műveletnél újraindítja."""
+        page = self._real_page(sajat)
+        if page is None:
+            return
+        self._valodi_ful(page)
+        if not belepes:
+            return
+        try:
+            ensure_logged_in(page, self._username, self._password)
+        except VegasManualLoginNeeded:
+            pass                              # új várakozás indult
+        except Exception as e:
+            log(f"  Vegas visszacsatlakozás után a belépés nem látszik: {e}")
+
+    def kezi_belepesre_var(self) -> bool:
+        """A kézi Vegas-belépés kísérése. True, amíg a felhasználóra vár: addig a motor
+        nem csatlakozik a Vegas-Chrome-hoz (tipp, fiókolvasás sem megy). Első körben
+        leválik, és megnyitja a belépő-ablakot; utána 3 mp-enként a saját fülén nézi,
+        van-e új token. Ha belépett, bezárja a belépő-ablakot, és visszacsatlakozik. A
+        futtató mag 2 mp-enként hívja (a motor szálán)."""
+        if _MOTOR[0] is not self:
+            return False
+        w = _AWAIT_HUMAN[0]
+        if w is None:
+            return False
+        if self._browser is not None:
+            self._levalik()
+        if session_mtime() > _SESSION_APPLIED[0]:
+            # közben a külön belépő-script (vegas_login_manual.py) léptette be
+            _end_human_wait(self._password)
+            _felhasznalonak("Vegas: a belépés megtörtént — a program visszacsatlakozik", "ok")
+            self._visszacsatlakozik(w["probe"])
+            return self.kezi_belepes_alatt
+        if cdp_browser_id() is None:
+            # a Chrome leállt (bezárták / összeomlott): nincs mire várni. A motor böngésző
+            # nélkül marad, a futtató mag újraindítja, és ha kell, újra megnyitja az ablakot.
+            _end_human_wait(self._password, close=False)
+            _felhasznalonak("Vegas: a belépő-ablak Chrome-ja leállt — a program újraindítja",
+                            "warn")
+            return False
+        if w["login"] is None:
+            try:
+                w["login"] = open_login_window()
+            except Exception as e:
+                _end_human_wait(self._password, close=False)
+                _felhasznalonak(f"Vegas: a belépő-ablak megnyitása nem sikerült ({e}) — "
+                                "kattints a „Vegas belépés” gombra", "error")
+                self._visszacsatlakozik(w["probe"], belepes=False)
+                return False
+            self._belepo_uzenet(w, "új ablakban megnyílt a belépő-oldal")
+            return True
+        most = time.monotonic()
+        if w["vagolap"] and most > w["vagolap"]:
+            _jelszo_vagolap(w, self._password, False)
+            _felhasznalonak(f"Vegas: a jelszó lekerült a vágólapról ({VAGOLAP_S // 60} perc "
+                            "letelt) — a „Vegas belépés” gomb újra odateszi")
+        if most < w["next"]:
+            return True
+        w["next"] = most + _PROBE_EVERY_S
+        ids = tab_ids()
+        if ids is not None and w["probe"] not in ids:
+            # a motor figyelő füle eltűnt: a belépést innen nem látjuk. Tiszta lap: a
+            # futtató mag újraindítja a motort (új fül, és ha kell, új belépő-ablak).
+            _end_human_wait(self._password)
+            _felhasznalonak("Vegas: a program figyelő füle eltűnt — újraindítás", "warn")
+            return False
+        try:
+            exp = probe_auth_exp(w["probe"])
+        except Exception:
+            exp = None
+        belepett = (isinstance(exp, (int, float)) and exp != w["exp0"]
+                    and exp > time.time() * 1000 + 60_000)
+        if not belepett:
+            if ids is None or w["login"] in ids:
+                return True                   # még vár (vagy most nem olvasható)
+            _end_human_wait(self._password, close=False)
+            _felhasznalonak("Vegas: a belépő-ablakot bezárták belépés nélkül — addig a "
+                            "Vegas-tippek kimaradnak. Újranyitás: „Vegas belépés” gomb "
+                            "(a következő Vegas-tippnél magától is megnyílik).", "warn")
+            self._visszacsatlakozik(w["probe"], belepes=False)
+            return False
+        time.sleep(2)                         # a belépés utáni kérések lefutnak
+        _end_human_wait(self._password)
+        _MANUAL_NOTIFIED[0] = 0.0
+        _felhasznalonak("Vegas: belépés kész a külön ablakban — az ablak bezárul, a program "
+                        "visszacsatlakozik", "ok")
+        self._visszacsatlakozik(w["probe"])
+        return self.kezi_belepes_alatt
+
+    def _belepo_uzenet(self, w: dict, mi: str) -> None:
+        jelszo = (f"a jelszó {VAGOLAP_S // 60} percig a vágólapon van (Ctrl+V)"
+                  if _jelszo_vagolap(w, self._password, True) else "a jelszót írd be kézzel")
+        _felhasznalonak(f"Vegas: {mi} — e-mail: {self._username}, {jelszo}. Kattints a "
+                        "Bejelentkezés gombra, pipáld ki az ellenőrzést, és lépj be. A "
+                        "program addig nem csatlakozik a Chrome-hoz, utána magától folytatja.",
+                        "warn")
+
+    def belepo_ablak_elore(self) -> None:
+        """A „Vegas belépés” gomb várakozás közben: a nyitott belépő-ablak előre jön, a
+        jelszó újra a vágólapra kerül."""
+        w = _AWAIT_HUMAN[0]
+        if _MOTOR[0] is not self or not w or not w.get("login"):
+            return
+        login_window_front(w["login"])
+        self._belepo_uzenet(w, "a belépő-ablak már nyitva van, előre hoztam")
 
     def _uj_ful(self):
         """Friss fül a régi helyett, ugyanabban a böngészőben (a belépés megmarad).
@@ -1487,6 +2005,8 @@ class VegasEngine:
     def visszalep(self) -> None:
         """Visszalépés, ha a Vegas két tipp között kiléptetett. Hibát dob, ha nem
         sikerül (kézi belépésnél az ensure_logged_in már értesített)."""
+        if self.kezi_belepesre_var():
+            raise VegasManualLoginNeeded(SHOWN_MSG)
         try:
             ensure_logged_in(self._page, self._username, self._password)
         finally:
@@ -1500,6 +2020,9 @@ class VegasEngine:
     def place(self, tip: ParsedTip, stake: int = None) -> str:
         """Visszatérés: 'ok' | 'fail' | 'notfound' | 'line_changed'."""
         self.last_error = self.last_error_detail = self.last_bet_ref = ""
+        if self.kezi_belepesre_var():
+            self.last_error = KEZI_VAR_MSG
+            return "fail"
         if self._page is None:
             self.last_error = "a böngésző nem fut"
             return "fail"
@@ -1521,6 +2044,9 @@ class VegasEngine:
     def place_real(self, tip, stake: int = None) -> str:
         """Real Event tipp. Visszatérés: 'ok' | 'fail' | 'skipped'."""
         self.last_error = self.last_error_detail = self.last_bet_ref = ""
+        if self.kezi_belepesre_var():
+            self.last_error = KEZI_VAR_MSG
+            return "fail"
         if self._page is None:
             self.last_error = "a böngésző nem fut"
             return "fail"

@@ -112,10 +112,11 @@ def read_info(engine, bm: str, timeout_s: int = 40) -> dict:
                 break
             tab.wait_for_timeout(500)
         if bm == "vegas":
+            from vegas_engine import kileptetve, munkamenet_nyugtak
             if "name" not in got:
-                from vegas_engine import kileptetve
                 kint = kileptetve(tab)
             _keepalive(tab)
+            munkamenet_nyugtak(tab)      # a program által nyugtázott munkamenet-ablakok
     finally:
         if same_tab:
             try:

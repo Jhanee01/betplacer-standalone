@@ -52,9 +52,15 @@ flowchart LR
 - **Self-updating** from GitHub Releases. The Update button downloads the new version and swaps
   it in, keeping user data.
 - **Manual Vegas sign-in when a human check is required.** If the site asks for a Cloudflare check,
-  the app doesn't try to pass it. The Vegas sign-in button opens regular Chrome, you sign in
-  yourself, and the app keeps that session for later runs. If Vegas logs you out between tips,
-  the app tries to sign back in and messages you on Telegram within minutes when it needs you.
+  the app doesn't try to pass it. It opens the sign-in page in a separate Chrome window, puts
+  the password on the clipboard for 10 minutes, and disconnects from the browser until you have
+  signed in. The check fails while an automation tool is attached, so this is the only way it
+  passes. The app notices the sign-in by itself, closes the window and carries on. If Vegas logs
+  you out between tips, the app tries to sign back in and messages you on Telegram within
+  minutes when it needs you.
+- **Keeps the Vegas session alive.** Vegas asks once an hour whether you want to continue and
+  logs out anyone who doesn't answer within 30 seconds. The app confirms that one dialog, and it
+  mutes the sound of its own Vegas window.
 - **Dry-run mode** (`--dry-run`) runs the whole pipeline without submitting anything.
 
 ## Quick start

@@ -12,7 +12,7 @@ import secrets
 import titoktar
 
 # Klasszikus semver. Minden kiadás előtt EZT kell emelni (lásd make_release.bat).
-APP_VERSION = "5.3.2"
+APP_VERSION = "5.4.0"
 
 # Real Event (valódi foci/kézi/kosár tippek) — v5.1.0 óta ÉL, a Vegason: a Real Event
 # csatorna tippjeit a Vegas-motor rakja, saját téttel. A FIFA megrakását a Vegas fül,
